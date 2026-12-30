@@ -32,6 +32,9 @@ pub struct Drive {
     motor: bool,
     ready_at: u64,
     step_done_at: u64,
+    /// The disk has left the drive since the guest last asked. While a disk is
+    /// in place the ROM takes this for a request to eject it.
+    switched: bool,
     /// The guest ejected the disk; the host should collect it.
     pub ejected: Option<Floppy>,
 }
@@ -65,6 +68,7 @@ impl Drive {
             0b0011 => self.disk.as_ref().is_some_and(|d| !d.write_protected),
             0b0100 => !self.motor,
             0b0101 => self.track != 0,
+            0b0110 if self.superdrive => self.switched,
             0b1010 => self.superdrive,
             // Two pulses of 2 ms per revolution.
             0b0111 if self.mfm => self.spinning() && now % (100 * MS) < 2 * MS,
@@ -104,8 +108,10 @@ impl Drive {
             0b1100 => self.motor = false,
             0b0011 => self.mfm = self.superdrive,
             0b1011 => self.mfm = false,
+            0b1001 => self.switched = false,
             0b1110 => {
                 if let Some(mut d) = self.disk.take() {
+                    self.switched = true;
                     d.flush();
                     self.ejected = Some(d);
                 }
