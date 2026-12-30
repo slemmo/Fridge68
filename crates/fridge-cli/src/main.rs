@@ -4,15 +4,16 @@
 use fridge_core::disk::FileDisk;
 use fridge_core::floppy::Floppy;
 use fridge_core::machine::{Machine, Picture};
-use fridge_core::{MacPlus, MacSe30};
+use fridge_core::{MacIici, MacPlus, MacSe30};
 use std::path::{Path, PathBuf};
 
 const USAGE: &str = "\
 usage: fridge68 --rom FILE [options]
 
-The size of the ROM decides which Mac this is: 128 KB is a Plus, 256 KB an SE/30.
+The size of the ROM decides which Mac this is: 128 KB is a Plus,
+256 KB an SE/30, 512 KB a IIci.
 
-  --ram MB            1, 2, 2.5 or 4 (default 4); up to 128 in an SE/30
+  --ram MB            1, 2, 2.5 or 4 (default 4); up to 128 in the others
   --floppy FILE       disk in the internal drive (repeat for the external one)
   --hd ID=FILE        SCSI hard disk image, opened read-only unless --write
   --write             let the Mac change the disk image files
@@ -85,6 +86,7 @@ fn main() {
     let rom = load(&rom.unwrap_or_else(|| fail(USAGE)));
     let ram = (ram * 1048576.0) as usize;
     let mac: Result<Box<dyn Machine>, String> = match rom.len() {
+        0x8_0000 => MacIici::new(rom, ram).map(|m| Box::new(m) as _),
         0x4_0000 => MacSe30::new(rom, ram).map(|m| Box::new(m) as _),
         _ => MacPlus::new(rom, ram).map(|m| Box::new(m) as _),
     };

@@ -473,14 +473,14 @@ impl Se30Bus {
 }
 
 #[inline(always)]
-fn get(m: &[u8], i: usize, size: u32) -> u32 {
+pub(crate) fn get(m: &[u8], i: usize, size: u32) -> u32 {
     if size == 4 {
         return u32::from_be_bytes(m[i..i + 4].try_into().unwrap());
     }
     m[i..i + size as usize].iter().fold(0, |v, &b| v << 8 | b as u32)
 }
 #[inline(always)]
-fn put(m: &mut [u8], i: usize, size: u32, v: u32) {
+pub(crate) fn put(m: &mut [u8], i: usize, size: u32, v: u32) {
     if size == 4 {
         return m[i..i + 4].copy_from_slice(&v.to_be_bytes());
     }

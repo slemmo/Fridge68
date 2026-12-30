@@ -5,6 +5,7 @@ pub mod asc;
 pub mod disk;
 pub mod floppy;
 pub mod gcr;
+pub mod iici;
 pub mod io;
 pub mod iwm;
 pub mod keyboard;
@@ -18,6 +19,7 @@ pub mod se30;
 pub mod swim;
 pub mod via;
 
+pub use iici::MacIici;
 pub use machine::Machine;
 pub use plus::MacPlus;
 pub use se30::MacSe30;
