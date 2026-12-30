@@ -148,7 +148,11 @@ impl Adb {
                 Shift::Out
             }
             Doing::Poll => {
-                self.start_talk(self.last_talk.unwrap_or(0x3c));
+                // After a service request the Mac sends a Talk and goes idle
+                // at once: it expects that answer here.
+                if self.at != 0 || self.reply.is_empty() {
+                    self.start_talk(self.last_talk.unwrap_or(0x3c));
+                }
                 if self.reply.is_empty() && !self.service_request() {
                     (self.doing, self.deadline) = (Doing::Poll, now + POLL_TIME);
                     return Shift::Nothing;
@@ -359,5 +363,10 @@ mod tests {
         step(&mut a, 0, Some(0x2c));
         assert_eq!(step(&mut a, 1, None), (0x3b, true));
         assert_eq!(step(&mut a, 2, None), (0xff, true));
+        // The ROM may also go idle after the Talk and wait for its answer.
+        a.key(0, true);
+        step(&mut a, 0, Some(0x2c));
+        assert_eq!(step(&mut a, 3, None), (0x2c, false));
+        assert_eq!(step(&mut a, 1, None), (0, true));
     }
 }
