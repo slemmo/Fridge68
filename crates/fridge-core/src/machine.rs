@@ -70,6 +70,10 @@ pub trait Machine: Send {
 
     // For debugging.
     fn ram(&self) -> &[u8];
+    /// Memory from an address that the running program would use.
+    fn ram_at(&mut self, addr: u32) -> &[u8] {
+        &self.ram()[addr as usize..]
+    }
     fn pc(&self) -> u32;
     /// The instruction word at the program counter, if it can be read without
     /// side effects.

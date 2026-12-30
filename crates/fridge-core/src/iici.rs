@@ -325,6 +325,10 @@ impl Machine for MacIici {
     fn ram(&self) -> &[u8] {
         &self.bus.ram
     }
+    fn ram_at(&mut self, addr: u32) -> &[u8] {
+        let p = self.cpu.peek_translation(&mut self.bus, addr);
+        &self.bus.ram[p.and_then(|p| self.bus.ram_index(p)).unwrap_or(0)..]
+    }
     fn pc(&self) -> u32 {
         self.cpu.pc
     }
