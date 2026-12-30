@@ -13,10 +13,11 @@ pub enum Model {
     Classic = 7,
     Iisi = 8,
     Quadra700 = 9,
+    Quadra605 = 10,
 }
 
 /// Checksum, model, description.
-const ROMS: [(u32, Model, &str); 11] = [
+const ROMS: [(u32, Model, &str); 12] = [
     (0x4d1e_eee1, Model::Plus, "Mac Plus ROM version 1"),
     (0x4d1e_eae1, Model::Plus, "Mac Plus ROM version 2"),
     (0x4d1f_8172, Model::Plus, "Mac Plus ROM version 3"),
@@ -27,11 +28,12 @@ const ROMS: [(u32, Model, &str); 11] = [
     (0x368c_adfe, Model::Iici, "Mac IIci ROM"),
     (0x36b7_fb6c, Model::Iisi, "Mac IIsi ROM"),
     (0x420d_bff3, Model::Quadra700, "Quadra 700 ROM (also used in the Quadra 900 and PowerBook 140 and 170)"),
+    (0xff74_39ee, Model::Quadra605, "Quadra 605 ROM (also used in the LC 475 and LC 575)"),
     (0xf1ac_ad13, Model::Quadra800, "Quadra 800 ROM (also used in the Centris 610 and 650)"),
 ];
 
 impl Model {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Plus,
         Self::Se,
         Self::SeFdhd,
@@ -39,6 +41,7 @@ impl Model {
         Self::Se30,
         Self::Iisi,
         Self::Iici,
+        Self::Quadra605,
         Self::Quadra700,
         Self::Quadra800,
     ];
@@ -61,7 +64,7 @@ impl Model {
             Self::Plus => 0x2_0000,
             Self::Se | Self::SeFdhd | Self::Se30 => 0x4_0000,
             Self::Classic | Self::Iisi | Self::Iici => 0x8_0000,
-            Self::Quadra700 | Self::Quadra800 => 0x10_0000,
+            Self::Quadra605 | Self::Quadra700 | Self::Quadra800 => 0x10_0000,
         }
     }
     /// Memory sizes that this Mac takes, in KB.
@@ -89,6 +92,7 @@ impl Model {
                 80 * M,
                 128 * M,
             ],
+            Self::Quadra605 => &[4 * M, 8 * M, 12 * M, 20 * M, 36 * M],
             Self::Quadra700 => &[4 * M, 8 * M, 20 * M],
             Self::Quadra800 => &[8 * M, 12 * M, 16 * M, 24 * M, 32 * M, 40 * M, 72 * M, 136 * M],
         }
@@ -99,7 +103,7 @@ impl Model {
             Self::Se | Self::SeFdhd | Self::Classic => Box::new(MacSe::new(self, rom, ram_size)?),
             Self::Se30 => Box::new(MacSe30::new(rom, ram_size)?),
             Self::Iisi | Self::Iici => Box::new(MacIici::new(self, rom, ram_size)?),
-            Self::Quadra700 | Self::Quadra800 => Box::new(MacQuadra::new(self, rom, ram_size)?),
+            Self::Quadra605 | Self::Quadra700 | Self::Quadra800 => Box::new(MacQuadra::new(self, rom, ram_size)?),
         })
     }
 }

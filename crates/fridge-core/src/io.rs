@@ -6,7 +6,7 @@
 use crate::adb::{Adb, Shift};
 use crate::asc::Asc;
 use crate::easc::Easc;
-use crate::egret::Egret;
+use crate::manager::Helper;
 use crate::rtc::Rtc;
 use crate::scc::Scc;
 use crate::scsi::Scsi;
@@ -46,7 +46,7 @@ pub struct Io {
     easc_line: bool,
     pub rtc: Rtc,
     /// Has the bus and the clock in some Macs.
-    pub egret: Option<Egret>,
+    pub helper: Option<Box<dyn Helper>>,
     /// Signed samples since last taken.
     pub audio: Vec<i16>,
     /// Lines that have become active since last taken.
@@ -74,7 +74,7 @@ impl Io {
             easc: None,
             easc_line: false,
             rtc: Rtc::default(),
-            egret: None,
+            helper: None,
             audio: vec![],
             edges: 0,
             scsi_lines: 0,
@@ -98,14 +98,21 @@ impl Io {
         self.scsi.reset();
         self.asc.reset();
         self.easc.iter_mut().for_each(Easc::reset);
-        match &mut self.egret {
-            Some(e) => *e = Egret::default(),
+        match &mut self.helper {
+            Some(e) => e.reset(),
             None => self.adb.set_state(3, now),
         }
         self.adb_changed();
         self.via_changed();
     }
 
+    pub fn switched_off(&self) -> bool {
+        self.helper.as_ref().is_some_and(|h| h.manager_ref().powered_off)
+    }
+    /// The helper wants the whole Mac to be reset.
+    pub fn restart(&self) -> bool {
+        self.helper.as_ref().is_some_and(|h| h.manager_ref().restart)
+    }
     pub fn next(&self) -> u64 {
         *self.due.iter().min().unwrap()
     }
@@ -126,7 +133,7 @@ impl Io {
                 }
                 ADB => {
                     let out = (self.via1.shift_mode() == 7).then_some(self.via1.sr);
-                    let shift = match &mut self.egret {
+                    let shift = match &mut self.helper {
                         Some(e) => e.event(at, out, &mut self.adb, &mut self.rtc),
                         None => self.adb.event(at, out),
                     };
@@ -144,7 +151,7 @@ impl Io {
                 }
                 SECOND => {
                     self.rtc.seconds = self.rtc.seconds.wrapping_add(1);
-                    match &mut self.egret {
+                    match &mut self.helper {
                         Some(e) => {
                             e.second();
                             self.adb_changed();
@@ -174,7 +181,7 @@ impl Io {
         }
     }
     fn adb_changed(&mut self) {
-        self.due[ADB] = self.egret.as_ref().map_or(self.adb.deadline, |e| e.deadline);
+        self.due[ADB] = self.helper.as_ref().map_or(self.adb.deadline, |e| e.deadline());
     }
     fn via_changed(&mut self) {
         self.due[VIA1] = self.via1.next_tick().saturating_mul(E);
@@ -204,8 +211,8 @@ impl Io {
                     let sel = self.sel();
                     self.swim.before_select_change(sel, now);
                 }
-                match (self.via1.write(reg, tick, v), &mut self.egret) {
-                    (Effect::PortB, Some(e)) => e.set_lines(self.via1.port_b(0), now),
+                match (self.via1.write(reg, tick, v), &mut self.helper) {
+                    (Effect::PortB, Some(e)) => e.set_lines(self.via1.port_b(e.undriven()), now),
                     (Effect::PortB, None) => {
                         let b = self.via1.port_b(0xff);
                         self.rtc.lines(b & 1 != 0, b & 2 != 0, b & 4 != 0);
@@ -217,8 +224,8 @@ impl Io {
                 self.adb_changed();
             }
             None => {
-                let pins_b = match &self.egret {
-                    Some(e) => (e.session_high as u8) << 3 | 0xf7,
+                let pins_b = match &self.helper {
+                    Some(e) => (e.line_high() as u8) << 3 | 0xf7,
                     None => self.rtc.data_out as u8 | (self.adb.int_high as u8) << 3 | 0xf6,
                 };
                 result = self.via1.read(reg, tick, pins_a, pins_b);

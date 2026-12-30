@@ -310,6 +310,37 @@ fn vectors<const G: u32>(chip: &str) {
 /// Pages of 4 KB, two levels. Page 5 is missing until the bus error handler
 /// maps it; every instruction that touches it must then finish correctly, and
 /// nothing may happen twice.
+/// The frame of a 68LC040 tells the software where the operand is and where to
+/// go on.
+#[test]
+fn m68lc040_leaves_floating_point_to_software() {
+    let mut ram = vec![0u8; 0x10000];
+    ram[..8].copy_from_slice(&[0, 0, 0xf0, 0, 0, 0, 0x10, 0]);
+    ram[0x2c..0x30].copy_from_slice(&0x2000u32.to_be_bytes());
+    // (code, length, operand)
+    for (code, length, operand) in [
+        (&[0xf280u16, 0][..], 4, 0),             // fnop
+        (&[0xf200, 0x0400], 4, 0),               // fmove.x fp1,fp0
+        (&[0xf228, 0x5400, 0x10], 6, 0x5010),    // fmove.d 16(a0),fp0
+        (&[0xf218, 0x4800], 4, 0x5000),          // fmove.x (a0)+,fp0
+        (&[0xf23c, 0x4400, 1, 2], 8, 0x1004),    // fmove.s #,fp0
+        (&[0xf2c0, 0, 0x20], 6, 0),              // fbf.l
+    ] {
+        for (i, w) in code.iter().enumerate() {
+            ram[0x1000 + 2 * i..][..2].copy_from_slice(&w.to_be_bytes());
+        }
+        let mut bus = Ram(ram.clone(), 0, 0);
+        let mut c = Cpu::<40>::new();
+        c.fpu.present = false;
+        c.reset(&mut bus);
+        c.a[0] = 0x5000;
+        c.step(&mut bus);
+        assert_eq!((c.pc, c.a[7], c.a[0]), (0x2000, 0xeff0, 0x5000), "{code:x?}");
+        let long = |a: usize| u32::from_be_bytes(bus.0[a..a + 4].try_into().unwrap());
+        assert_eq!((long(0xeff2), long(0xeff6) & 0xffff_0000), (0x1000 + length, 0x402c_0000), "{code:x?}");
+        assert_eq!((long(0xeff8), long(0xeffc)), (operand, 0x1000), "{code:x?}");
+    }
+}
 #[test]
 fn restarts_after_page_faults() {
     let mut ram = vec![0u8; 0x10000];

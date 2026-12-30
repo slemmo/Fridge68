@@ -10,6 +10,7 @@ enum MacModel: UInt32, Codable, CaseIterable, Identifiable {
     case se30 = 2
     case iisi = 8
     case iici = 3
+    case quadra605 = 10
     case quadra700 = 9
     case quadra800 = 4
 
@@ -23,6 +24,7 @@ enum MacModel: UInt32, Codable, CaseIterable, Identifiable {
         case .se30: "Macintosh SE/30"
         case .iisi: "Macintosh IIsi"
         case .iici: "Macintosh IIci"
+        case .quadra605: "Quadra 605"
         case .quadra700: "Quadra 700"
         case .quadra800: "Quadra 800"
         }
@@ -33,6 +35,7 @@ enum MacModel: UInt32, Codable, CaseIterable, Identifiable {
         case .se30: "68030 at 15.67 MHz, with 68882"
         case .iisi: "68030 at 20 MHz, with 68882"
         case .iici: "68030 at 25 MHz, with 68882"
+        case .quadra605: "68LC040 at 25 MHz, without floating point"
         case .quadra700: "68040 at 25 MHz"
         case .quadra800: "68040 at 33 MHz"
         }
@@ -40,7 +43,7 @@ enum MacModel: UInt32, Codable, CaseIterable, Identifiable {
     /// The size of its screen in pixels.
     var screen: (width: Int, height: Int) { colour ? (640, 480) : (512, 342) }
     var colour: Bool { self == .iisi || self == .iici || quadra }
-    var quadra: Bool { self == .quadra700 || self == .quadra800 }
+    var quadra: Bool { self == .quadra605 || self == .quadra700 || self == .quadra800 }
     var display: String {
         colour
             ? "13-inch colour monitor, 640 by 480 pixels, up to 256 colours"
@@ -54,7 +57,7 @@ enum MacModel: UInt32, Codable, CaseIterable, Identifiable {
         case .plus: 128
         case .se, .seFDHD, .se30: 256
         case .classic, .iisi, .iici: 512
-        case .quadra700, .quadra800: 1024
+        case .quadra605, .quadra700, .quadra800: 1024
         }
     }
     var ramSizes: [Int] {
@@ -68,7 +71,7 @@ enum MacModel: UInt32, Codable, CaseIterable, Identifiable {
         case .plus, .se, .seFDHD, .classic: 4096
         case .iisi: 9216
         case .se30, .iici: 8192
-        case .quadra700: 20480
+        case .quadra605, .quadra700: 20480
         case .quadra800: 32768
         }
     }

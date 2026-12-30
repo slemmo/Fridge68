@@ -1,15 +1,19 @@
-//! Macintosh Quadra 700 and 800.
+//! Macintosh Quadra 605, 700 and 800.
 //!
 //! Time is in clocks of the processor. In the 800 the MEMC chip runs the memory
 //! and makes the picture, and the IOSB chip holds both VIAs, sound and floppy
 //! control. The 700 has separate chips for all that, with the MCU (also called
-//! Orwell) for the memory. The 53C96 has its own window for data in both.
+//! Orwell) for the memory. The 605 is an 800 made simpler: MEMCjr and PrimeTime do the
+//! same, Cuda has the keyboard and clock, and its 68LC040 has no floating point.
+//! The 53C96 has its own window for data in all.
 
-use crate::dafb::Dafb;
+use crate::cuda::Cuda;
+use crate::dafb::{Clock, Dafb};
 use crate::easc::Easc;
 use crate::io::{self, Io};
 use crate::iwm::Drive;
 use crate::machine::{Machine, Picture};
+use crate::manager::Helper;
 use crate::model::Model;
 use crate::pace::{self, Pace};
 use crate::rtc::Rtc;
@@ -45,8 +49,6 @@ const EV_IO: usize = 1;
 const EV_SCSI: usize = 2;
 const EV_VIA2: usize = 3;
 
-const PROCESSOR_ID: u32 = 0xa55a_2bad;
-
 /// What differs between the boards.
 struct Board {
     name: &'static str,
@@ -57,13 +59,50 @@ struct Board {
     scc_recovery: u64,
     /// The model's identity on port A of VIA1.
     pins_a: u8,
-    memc: bool,
+    /// What reads at the very end of the I/O space, in Macs that have it.
+    id: u32,
+    memory: Memory,
 }
-const Q700: Board =
-    Board { name: "Quadra 700", hz: 25_000_000, chips: 4896, scc_recovery: 55, pins_a: 0xc1, memc: false };
-// Identity on PA6, PA4, PA2 and PA1: 0 1 0 1.
-const Q800: Board =
-    Board { name: "Quadra 800", hz: 33_333_333, chips: 3672, scc_recovery: 73, pins_a: 0xbb, memc: true };
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Memory {
+    Mcu,
+    Memc,
+    MemcJr,
+}
+impl Board {
+    /// The two big chips of the later Quadras, or many smaller ones.
+    fn memc(&self) -> bool {
+        self.memory != Memory::Mcu
+    }
+}
+const Q605: Board = Board {
+    name: "Quadra 605",
+    hz: 25_000_000,
+    chips: 4896,
+    scc_recovery: 55,
+    pins_a: 0xff,
+    id: 0xa55a_2225,
+    memory: Memory::MemcJr,
+};
+const Q700: Board = Board {
+    name: "Quadra 700",
+    hz: 25_000_000,
+    chips: 4896,
+    scc_recovery: 55,
+    pins_a: 0xc1,
+    id: 0,
+    memory: Memory::Mcu,
+};
+const Q800: Board = Board {
+    name: "Quadra 800",
+    hz: 33_333_333,
+    chips: 3672,
+    scc_recovery: 73,
+    // Identity on PA6, PA4, PA2 and PA1: 0 1 0 1.
+    pins_a: 0xbb,
+    id: 0xa55a_2bad,
+    memory: Memory::Memc,
+};
 
 /// The memory controller of the Quadra 700. Every bit of its settings has a
 /// long word of its own, and they count only after a write to a strobe.
@@ -145,7 +184,7 @@ pub struct QuadraBus {
     banks: Vec<(usize, usize)>,
     /// Where each 4 MB of the first gigabyte lands in `ram`.
     map: [u32; 256],
-    memc: [u32; 16],
+    memc: [u32; 32],
     mcu: Mcu,
     rom: Vec<u8>,
     overlay: bool,
@@ -163,6 +202,7 @@ pub struct QuadraBus {
     pub interrupt_switch: bool,
     level: u8,
     pub powered_off: bool,
+    restart: bool,
 }
 
 pub struct MacQuadra {
@@ -187,7 +227,11 @@ fn modules(mb: usize) -> Option<&'static [usize]> {
 
 impl MacQuadra {
     pub fn new(model: Model, rom: Vec<u8>, ram_size: usize) -> Result<Self, String> {
-        let board = if model == Model::Quadra700 { &Q700 } else { &Q800 };
+        let board = match model {
+            Model::Quadra605 => &Q605,
+            Model::Quadra700 => &Q700,
+            _ => &Q800,
+        };
         if rom.len() != ROM_SIZE {
             return Err(format!("a {} ROM is 1024 KB, this file is {} KB", board.name, rom.len() / 1024));
         }
@@ -198,7 +242,7 @@ impl MacQuadra {
             at += mb << 20;
         };
         fit(0, 4);
-        if board.memc {
+        if board.memory == Memory::Memc {
             let sockets = (ram_size & 0xf_ffff == 0)
                 .then(|| modules(ram_size >> 20))
                 .flatten()
@@ -209,6 +253,16 @@ impl MacQuadra {
                 let sides = if m == 8 || m == 32 { 2 } else { 1 };
                 (0..sides).for_each(|s| fit(2 + 2 * i + s, m / sides));
             }
+        } else if board.memory == Memory::MemcJr {
+            // One module, with two sides if it has 8 or 32 MB.
+            match ram_size >> 10 {
+                0x1000 => {}
+                0x2000 => fit(1, 4),
+                0x3000 => (1..3).for_each(|b| fit(b, 4)),
+                0x5000 => fit(1, 16),
+                0x9000 => (1..3).for_each(|b| fit(b, 16)),
+                _ => return Err("a Quadra 605 takes 4, 8, 12, 20 or 36 MB of memory".into()),
+            }
         } else {
             // Four equal modules of 1 or 4 MB beside what is soldered in.
             match ram_size >> 10 {
@@ -218,11 +272,23 @@ impl MacQuadra {
                 _ => return Err("a Quadra 700 takes 4, 8 or 20 MB of memory".into()),
             }
         }
-        let mut memc = [0; 16];
-        (0..10).for_each(|b| memc[1 + b] = 0x100 + 0x10 * b as u32);
+        let mut memc = [0; 32];
+        if board.memory == Memory::Memc {
+            (0..10).for_each(|b| memc[1 + b] = 0x100 + 0x10 * b as u32);
+        } else {
+            (0..5).for_each(|b| memc[1 + b] = 0x40 * b as u32);
+        }
         memc[11] = 0xff;
         let mut io = Io::new(true);
-        io.easc = Some(Easc::new(if board.memc { 0xbb } else { 0xb0 }));
+        io.easc = Some(Easc::new(if board.memc() { 0xbb } else { 0xb0 }));
+        if board.memory == Memory::MemcJr {
+            io.helper = Some(Box::new(Cuda::new()));
+        }
+        let clock = match board.memory {
+            Memory::Mcu => Clock::Dp8531,
+            Memory::Memc => Clock::Memc,
+            Memory::MemcJr => Clock::MemcJr,
+        };
         let mut bus = QuadraBus {
             board,
             now: 0,
@@ -239,7 +305,7 @@ impl MacQuadra {
             io,
             via2: Via::new(),
             slot_irq: false,
-            dafb: Dafb::new(board.hz, MONITOR, board.memc),
+            dafb: Dafb::new(board.hz, MONITOR, clock),
             scsi96: Scsi96::new(25_000_000),
             scsi_irq: false,
             sonic: Sonic::new(),
@@ -249,10 +315,12 @@ impl MacQuadra {
             interrupt_switch: false,
             level: 0,
             powered_off: false,
+            restart: false,
         };
         bus.map_banks();
         bus.reschedule();
         let mut m = Self { cpu: M68040::new(), bus };
+        m.cpu.fpu.present = board.memory != Memory::MemcJr;
         m.cpu.reset(&mut m.bus);
         Ok(m)
     }
@@ -279,11 +347,14 @@ impl Machine for MacQuadra {
     }
     fn step(&mut self) {
         self.cpu.step(&mut self.bus);
+        if self.bus.restart {
+            self.reset();
+        }
     }
     fn run_frame(&mut self) {
         let f = self.bus.dafb.frames;
         while self.bus.dafb.frames == f {
-            self.cpu.step(&mut self.bus);
+            self.step();
         }
     }
     fn reset(&mut self) {
@@ -291,7 +362,7 @@ impl Machine for MacQuadra {
         self.cpu.reset(&mut self.bus);
     }
     fn powered_off(&self) -> bool {
-        self.bus.powered_off
+        self.bus.powered_off || self.bus.io.switched_off()
     }
     fn interrupt(&mut self, down: bool) {
         self.bus.interrupt_switch = down;
@@ -366,7 +437,7 @@ impl Machine for MacQuadra {
             self.bus.overlay,
             c.d,
             c.a,
-            self.bus.memc,
+            &self.bus.memc[..16],
             self.bus.scsi96,
             self.bus.dafb.describe(),
         )
@@ -432,7 +503,10 @@ impl QuadraBus {
             let (i, &at) = self.due.iter().enumerate().min_by_key(|(_, &t)| t).unwrap();
             match i {
                 EV_VIDEO => self.dafb.event(),
-                EV_IO => self.io.run(self.chip_time(at)),
+                EV_IO => {
+                    self.io.run(self.chip_time(at));
+                    self.restart |= self.io.restart();
+                }
                 EV_SCSI => self.scsi96.event(),
                 _ => self.via2.advance(self.chip_time(at) / io::E),
             }
@@ -476,7 +550,7 @@ impl QuadraBus {
         match write {
             Some(v) => {
                 if self.via2.write(reg, tick, v) == Effect::PortB {
-                    self.powered_off |= self.via2.port_b(0xff) & 4 == 0;
+                    self.powered_off |= self.via2.port_b(0xff) & 4 == 0 && self.board.memory != Memory::MemcJr;
                 }
                 0
             }
@@ -526,7 +600,7 @@ impl QuadraBus {
         let a = addr & 0x3_ffff;
         let window = match a >> 13 {
             // SCSI shares this place with the memory controller in the 700.
-            7 if !self.board.memc && a & 0x1000 != 0 => 8,
+            7 if !self.board.memc() && a & 0x1000 != 0 => 8,
             w => w,
         };
         // Chips on eight data lines take the first byte of an access, and put
@@ -548,6 +622,7 @@ impl QuadraBus {
         self.pass(DEVICE);
         let now = self.chip_time(self.now);
         let v = match window {
+            4 | 5 if self.board.memory == Memory::MemcJr => 0,
             4 => {
                 const STATION: [u8; 8] = [0x10, 0, 0xe0, 0x90, 0xe0, 0x40, 0, 0x3f];
                 return Ok((0..size).fold(0, |v, i| v << 8 | STATION[(a + i) as usize & 7] as u32));
@@ -567,13 +642,25 @@ impl QuadraBus {
                 self.scc_ready = self.now + self.board.scc_recovery;
                 self.io.scc(a, self.chip_time(self.now), byte)
             }
-            7 if !self.board.memc => {
+            7 if !self.board.memc() => {
                 let v = Self::long(a, size, write, self.mcu.read(a));
                 if write.is_some() {
                     self.mcu.write(a, v);
                     self.map_banks();
                 }
                 return Ok(v);
+            }
+            7 if self.board.memory == Memory::MemcJr => {
+                // Registers have six bits; the last one holds the bits above.
+                let r = (a >> 2) as usize & 31;
+                if write.is_some() {
+                    let v = Self::long(a, size, write, 0);
+                    self.memc[r] = if r == 31 { v & 0x3ff } else { self.memc[31] << 6 | v & 63 };
+                    self.map_banks();
+                } else if r != 31 {
+                    self.memc[31] = self.memc[r] >> 6;
+                }
+                return Ok(Self::long(a, size, None, self.memc[r]));
             }
             7 => {
                 let r = (a >> 2) as usize & 15;
@@ -602,7 +689,7 @@ impl QuadraBus {
                 self.lines_changed();
                 return Ok(v);
             }
-            12 if self.board.memc => {
+            12 if self.board.memc() => {
                 let r = (a >> 8) as usize & 31;
                 match byte {
                     Some(v) => {
@@ -636,7 +723,8 @@ impl QuadraBus {
     fn map_banks(&mut self) {
         self.map = [NOTHING; 256];
         let start = |b: usize| match b {
-            _ if self.board.memc => self.memc[1 + b] as usize & 0xff,
+            _ if self.board.memory == Memory::Memc => self.memc[1 + b] as usize & 0xff,
+            _ if self.board.memc() => (self.memc[1 + b] as usize & 0x3ff) >> 2,
             0 => 0,
             _ => (self.mcu.banks >> (6 * (b - 1))) as usize & 63,
         };
@@ -681,14 +769,20 @@ impl QuadraBus {
         }
         self.pass(DEVICE);
         let v = Self::long(a, size, write, 0);
+        // Behind the MEMCjr these have six bits too.
+        let jr = self.board.memory == Memory::MemcJr && a & 0x200 == 0;
         let v = match write {
             Some(_) => {
-                self.dafb.write(a, v);
+                self.dafb.write(a, if jr { self.memc[31] << 6 | v & 63 } else { v });
                 0
             }
             None => {
                 let request = self.scsi96.request(&self.io.scsi);
-                Self::long(a, size, None, self.dafb.read(a, request))
+                let v = self.dafb.read(a, request);
+                if jr {
+                    self.memc[31] = v >> 6;
+                }
+                Self::long(a, size, None, v)
             }
         };
         self.lines_changed();
@@ -708,9 +802,9 @@ impl QuadraBus {
             }
             0x50..=0x53 => self.io(addr, size, write),
             // Read-only: the ROM checks that a write changes nothing.
-            0x5f if addr >= 0x5fff_f000 && self.board.memc => {
+            0x5f if addr >= 0x5fff_f000 && self.board.id != 0 => {
                 self.pass(DEVICE);
-                Ok(Self::long(addr, size, None, PROCESSOR_ID))
+                Ok(Self::long(addr, size, None, self.board.id))
             }
             0xf9 => self.video(addr, size, write),
             _ => self.unanswered(),
@@ -809,6 +903,7 @@ impl Bus32 for QuadraBus {
         self.scsi96.reset();
         self.sonic = Sonic::new();
         self.overlay = true;
+        self.restart = false;
         self.lines_changed();
     }
 }

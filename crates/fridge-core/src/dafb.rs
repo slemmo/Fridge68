@@ -34,13 +34,24 @@ const TOTAL: usize = 25;
 const BLANKING: u32 = 1;
 const CURSOR: u32 = 4;
 
+/// Where the dot clock comes from. In the later Quadras the rest of the DAFB
+/// is part of the memory controller.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Clock {
+    /// Quadra 700: a National Semiconductor DP8531 with sixteen 4-bit registers.
+    Dp8531,
+    /// Beside a MEMC: 46 bits, one at a time.
+    Memc,
+    /// Beside a MEMCjr: 20 bits, one at a time.
+    MemcJr,
+}
+
 pub struct Dafb {
     pub vram: Vec<u8>,
     clock_hz: u64,
     /// What the monitor puts on the three sense lines.
     monitor: u8,
-    /// Part of the memory controller, with its clock generator.
-    memc: bool,
+    clock: Clock,
     core: [u32; 16],
     swatch: [u32; 64],
     colors: [[u8; 3]; 256],
@@ -48,10 +59,13 @@ pub struct Dafb {
     part: usize,
     control: [u8; 2],
     synth: u64,
+    synth_lines: u32,
     /// The clock generator of the separate chip has sixteen 4-bit registers.
     nibbles: [u32; 16],
     dot_hz: f64,
 
+    /// Has a picture, even if it is black.
+    running: bool,
     /// Processor clocks per line, times 65536.
     line_clocks: u64,
     lines: usize,
@@ -92,12 +106,13 @@ impl Shown {
 }
 
 impl Dafb {
-    pub fn new(clock_hz: u64, monitor: u8, memc: bool) -> Self {
+    pub fn new(clock_hz: u64, monitor: u8, clock: Clock) -> Self {
         let mut d = Self {
-            vram: vec![0; if memc { 1 } else { 2 } << 20],
+            vram: vec![0; if clock == Clock::Dp8531 { 2 } else { 1 } << 20],
             clock_hz,
             monitor,
-            memc,
+            clock,
+            running: false,
             core: [0; 16],
             swatch: [0; 64],
             colors: [[0; 3]; 256],
@@ -105,6 +120,7 @@ impl Dafb {
             part: 0,
             control: [0; 2],
             synth: 0,
+            synth_lines: 0,
             nibbles: [0; 16],
             dot_hz: 0.0,
             line_clocks: 0,
@@ -146,10 +162,12 @@ impl Dafb {
         let (first, end) = (s[FIRST] as usize / 2, s[END] as usize / 2);
         let width = (s[LINE_END] as usize).saturating_sub(s[LINE_START] as usize) * unit;
         let frame = total as f64 * lines as f64 / self.dot_hz;
-        if self.on() && end > first && end <= lines && width >= 8 && (0.005..0.05).contains(&frame) {
+        self.running = self.on() && end > first && end <= lines && (0.005..0.05).contains(&frame);
+        if self.running {
             self.line_clocks = (total as f64 / self.dot_hz * self.clock_hz as f64 * 65536.0) as u64;
             (self.lines, self.first) = (lines, first);
-            (self.width, self.height) = (width.min(MAX_WIDTH), (end - first).min(MAX_HEIGHT));
+            (self.width, self.height) =
+                (if width < 8 { 0 } else { width.min(MAX_WIDTH) }, (end - first).min(MAX_HEIGHT));
         } else {
             // Nothing to show, but the world outside still counts pictures.
             self.line_clocks = self.clock_hz * 65536 / 35_000;
@@ -170,6 +188,13 @@ impl Dafb {
         let a = (!modulus & 31).min(b);
         let n = 32 * (b - a) + 31 * (1 + a);
         self.dot_hz = if reference == 0 { 0.0 } else { 20e6 * n as f64 / ((reference as u64) << r[9]) as f64 };
+    }
+    /// Found like the other one: with 4 times 7.8336 MHz as the reference, the
+    /// clocks of all monitors come out right.
+    fn synthesize_jr(&mut self) {
+        let field = |at: u32, n: u32| (self.synth >> at & ((1 << n) - 1)) as f64;
+        let (n, m) = (field(6, 7), field(13, 7));
+        self.dot_hz = if m == 0.0 { 0.0 } else { 31_334_400.0 * n / m / (1 << (self.synth >> 4 & 3)) as f64 };
     }
     /// The clock generator takes 46 bits, one at a time, then a strobe. The
     /// fields were worked out from what the ROM sends for each monitor and the
@@ -201,11 +226,11 @@ impl Dafb {
             }
             std::mem::swap(&mut self.building, &mut self.screen);
             self.frames += 1;
-            if self.width != 0 {
+            if self.running {
                 self.swatch[STATUS] |= BLANKING;
             }
         }
-        if self.width != 0 && self.line == self.swatch[CURSOR_LINE] as usize / 2 {
+        if self.running && self.line == self.swatch[CURSOR_LINE] as usize {
             self.swatch[STATUS] |= CURSOR;
         }
         if self.line >= self.lines {
@@ -271,7 +296,7 @@ impl Dafb {
                 // register shows the lines inverted.
                 SENSE => !(self.core[SENSE] & self.monitor as u32) & 7,
                 SCSI => self.core[SCSI] & !0x200 | (scsi as u32) << 9,
-                VERSION => (self.memc as u32 * 3) << 9,
+                VERSION => ((self.clock != Clock::Dp8531) as u32 * 3) << 9,
                 0..=15 => self.core[r],
                 _ => 0,
             },
@@ -283,7 +308,7 @@ impl Dafb {
                     self.next_part();
                     v as u32
                 }
-                2 if self.index == 1 && self.memc => self.control[1] as u32 & 0xf0 | 1,
+                2 if self.index == 1 && (self.clock != Clock::Dp8531) => self.control[1] as u32 & 0xf0 | 1,
                 2 => self.control[0] as u32,
                 _ => 0,
             },
@@ -313,14 +338,23 @@ impl Dafb {
                     self.colors[self.index as usize][self.part] = v as u8;
                     self.next_part();
                 }
-                2 => self.control[(self.index == 1 && self.memc) as usize] = v as u8,
+                2 => self.control[(self.index == 1 && (self.clock != Clock::Dp8531)) as usize] = v as u8,
                 _ => {}
             },
-            _ if !self.memc => {
+            _ if self.clock == Clock::Dp8531 => {
                 let r = addr as usize >> 4 & 15;
                 self.nibbles[r] = v & 15;
                 if r == 15 {
                     self.synthesize_dp8531();
+                }
+            }
+            _ if self.clock == Clock::MemcJr => {
+                // Bit 0 is data, bit 1 a clock for it, bit 3 selects the chip.
+                let was = std::mem::replace(&mut self.synth_lines, v & 15);
+                if v & 8 == 0 && was & 8 != 0 {
+                    self.synthesize_jr();
+                } else if v & !was & 2 != 0 {
+                    self.synth = self.synth >> 1 | (v as u64 & 1) << 19;
                 }
             }
             _ => match addr >> 4 & 15 {

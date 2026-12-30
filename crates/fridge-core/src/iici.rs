@@ -7,6 +7,7 @@ use crate::egret::Egret;
 use crate::io::{self, Io};
 use crate::iwm::Drive;
 use crate::machine::{Machine, Picture};
+use crate::manager::Helper;
 use crate::model::Model;
 use crate::pace::{self, Pace};
 use crate::rtc::Rtc;
@@ -211,6 +212,7 @@ pub struct IiciBus {
     pub interrupt_switch: bool,
     level: u8,
     pub powered_off: bool,
+    restart: bool,
 }
 
 pub struct MacIici {
@@ -224,7 +226,7 @@ impl MacIici {
         let board = if iisi { &IISI } else { &IICI };
         let a = (ram_size & 0xf_ffff == 0).then(|| (board.bank_a)(ram_size >> 20)).flatten().ok_or(board.refusal)?;
         let mut io = Io::new(true);
-        io.egret = iisi.then(Egret::default);
+        io.helper = iisi.then(|| Box::new(Egret::new()) as Box<dyn Helper>);
         let mut bus = IiciBus {
             board,
             now: 0,
@@ -251,6 +253,7 @@ impl MacIici {
             interrupt_switch: false,
             level: 0,
             powered_off: false,
+            restart: false,
         };
         bus.video_changed();
         bus.reschedule();
@@ -281,11 +284,14 @@ impl Machine for MacIici {
     }
     fn step(&mut self) {
         self.cpu.step(&mut self.bus);
+        if self.bus.restart {
+            self.reset();
+        }
     }
     fn run_frame(&mut self) {
         let f = self.bus.frames;
         while self.bus.frames == f {
-            self.cpu.step(&mut self.bus);
+            self.step();
         }
     }
     fn reset(&mut self) {
@@ -293,7 +299,7 @@ impl Machine for MacIici {
         self.cpu.reset(&mut self.bus);
     }
     fn powered_off(&self) -> bool {
-        self.bus.powered_off || self.bus.io.egret.as_ref().is_some_and(|e| e.powered_off)
+        self.bus.powered_off || self.bus.io.switched_off()
     }
     fn interrupt(&mut self, down: bool) {
         self.bus.interrupt_switch = down;
@@ -445,6 +451,7 @@ impl IiciBus {
                 self.reschedule();
             } else {
                 self.io.run(self.chip_time(self.due[EV_IO]));
+                self.restart |= self.io.restart();
                 self.io_changed();
             }
         }
@@ -696,6 +703,7 @@ impl Bus32 for IiciBus {
         self.io.reset(self.chip_time(self.now));
         self.rbv = Rbv::default();
         self.overlay = true;
+        self.restart = false;
         self.video_changed();
         self.reschedule();
     }

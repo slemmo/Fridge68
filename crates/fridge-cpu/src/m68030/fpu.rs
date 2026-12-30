@@ -166,7 +166,7 @@ impl<const G: u32> Cpu<G> {
 
     pub(super) fn op_fpu<B: Bus32>(&mut self, bus: &mut B, op: u32) -> R<()> {
         if !self.fpu.present {
-            return self.no_coprocessor();
+            return if Self::M040 { self.no_fpu(bus, op) } else { self.no_coprocessor() };
         }
         match op >> 6 & 7 {
             0 => self.fpu_general(bus, op),
@@ -218,6 +218,67 @@ impl<const G: u32> Cpu<G> {
             5 => self.frestore(bus, op),
             _ => self.no_coprocessor(),
         }
+    }
+    /// A 68LC040 still reads the whole instruction, for the software that
+    /// takes over.
+    fn no_fpu<B: Bus32>(&mut self, bus: &mut B, op: u32) -> R<()> {
+        let mode = op >> 3 & 7;
+        let mut size = 0;
+        let mut operand = true;
+        match op >> 6 & 7 {
+            0 => {
+                let w = self.fetch(bus)?;
+                match w >> 13 {
+                    0 => operand = false,
+                    2 if w >> 10 & 7 == 7 => operand = false,
+                    2 | 3 => size = SIZES[w as usize >> 10 & 7],
+                    4 | 5 => size = 4 * (w >> 10 & 7).count_ones(),
+                    6 | 7 => size = 12 * (w & 0xff).count_ones(),
+                    _ => return self.no_coprocessor(),
+                }
+            }
+            1 => {
+                self.fetch(bus)?;
+                match (mode, op & 7) {
+                    (1, _) | (7, 2) => {
+                        self.fetch(bus)?;
+                        operand = false;
+                    }
+                    (7, 3) => {
+                        self.fetch32(bus)?;
+                        operand = false;
+                    }
+                    (7, 4) => operand = false,
+                    _ => size = 1,
+                }
+            }
+            2 => {
+                self.fetch(bus)?;
+                operand = false;
+            }
+            3 => {
+                self.fetch32(bus)?;
+                operand = false;
+            }
+            4 | 5 if !self.s => return self.trap(Why::Before(8)),
+            4 | 5 => size = 4,
+            _ => return self.no_coprocessor(),
+        }
+        let at = match (operand, mode) {
+            (true, 7) if op & 7 == 4 => {
+                let at = self.pc;
+                for _ in 0..size.div_ceil(2) {
+                    self.fetch(bus)?;
+                }
+                at
+            }
+            (true, 2..) => match self.ea(bus, op, size)? {
+                Ea::M(a, _) => a,
+                _ => 0,
+            },
+            _ => 0,
+        };
+        self.trap(Why::NoFpu(at))
     }
     fn fpu_condition(&mut self, cc: u32) -> R<bool> {
         // The 68882 ignores bit 5.

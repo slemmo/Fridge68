@@ -80,6 +80,8 @@ enum Why {
     Address(u32),
     /// For the 68040's floating-point software: vector, operand address.
     Software(u8, Option<u32>),
+    /// A 68LC040 meets a floating-point instruction: operand address.
+    NoFpu(u32),
     Fault(Fault),
 }
 #[derive(Clone, Copy, Debug, Default)]
@@ -616,6 +618,7 @@ impl<const G: u32> Cpu<G> {
         let (d, a, fp) = (self.d, self.a, std::mem::take(&mut self.fpu));
         *self = Self { d, a, instructions: self.instructions, ..Self::new() };
         self.fpu.fp = fp.fp;
+        self.fpu.present = fp.present;
         let sp = self.read_raw(bus, 0, fc::SUPER_PROGRAM, 4, false);
         let pc = self.read_raw(bus, 4, fc::SUPER_PROGRAM, 4, false);
         match (sp, pc) {
@@ -676,6 +679,11 @@ impl<const G: u32> Cpu<G> {
                 Why::Software(11, a) => self.exception(bus, 11, 2, self.pc, &[(4, a.unwrap_or(0))]),
                 Why::Software(v, None) => self.exception(bus, v, 0, self.start, &[]),
                 Why::Software(v, Some(a)) => self.exception(bus, v, 3, self.pc, &[(4, a)]),
+                Why::NoFpu(a) => {
+                    let next = self.pc;
+                    self.restart_state();
+                    self.exception(bus, 11, 4, next, &[(4, self.start), (4, a)])
+                }
                 Why::Address(a) if Self::M040 => self.exception(bus, 3, 2, self.start, &[(4, a & !1)]),
                 Why::Address(a) => {
                     let ssw = 0x5000 | self.fcp() as u32; // stage B faulted

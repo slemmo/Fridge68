@@ -2,6 +2,7 @@
 
 pub mod adb;
 pub mod asc;
+pub mod cuda;
 pub mod dafb;
 pub mod disk;
 pub mod easc;
@@ -13,6 +14,7 @@ pub mod io;
 pub mod iwm;
 pub mod keyboard;
 pub mod machine;
+pub mod manager;
 pub mod mfm;
 pub mod model;
 pub mod pace;
