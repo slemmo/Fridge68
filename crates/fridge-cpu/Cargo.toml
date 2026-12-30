@@ -1,0 +1,6 @@
+[package]
+name = "fridge-cpu"
+description = "68k CPU cores for Fridge68"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true

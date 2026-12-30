@@ -1,0 +1,19 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[profile.release]
+debug = 1
+lto = "thin"
+
+# The emulator is far too slow to test unoptimised.
+[profile.test]
+opt-level = 2
+
+[profile.dev]
+opt-level = 1

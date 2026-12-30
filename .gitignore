@@ -1,0 +1,15 @@
+/target
+/vectors
+# Never commit Apple ROMs, system software or disk images.
+*.rom
+*.ROM
+*.dsk
+*.img
+*.image
+*.hda
+*.vhd
+*.dc42
+*.toast
+*.iso
+/roms
+/disks
