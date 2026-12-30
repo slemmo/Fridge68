@@ -1,0 +1,263 @@
+//! IWM floppy controller and two 800K Sony drives, simulated bit by bit.
+//!
+//! Nothing happens per clock: state is brought up to date when the CPU touches
+//! the chip.
+
+use crate::floppy::Floppy;
+use crate::gcr::BIT_CLOCKS;
+
+const MS: u64 = 7834;
+const STEP_TIME: u64 = 12 * MS;
+const SPIN_UP: u64 = 400 * MS;
+
+#[derive(Debug, Default)]
+pub struct Drive {
+    pub disk: Option<Floppy>,
+    pub connected: bool,
+    track: usize,
+    /// Steps go towards track 0.
+    outward: bool,
+    motor: bool,
+    ready_at: u64,
+    step_done_at: u64,
+    /// The guest ejected the disk; the host should collect it.
+    pub ejected: Option<Floppy>,
+}
+
+impl Drive {
+    pub fn track_number(&self) -> usize {
+        self.track
+    }
+    pub fn motor_on(&self) -> bool {
+        self.motor
+    }
+    fn spinning(&self) -> bool {
+        self.motor && self.disk.is_some()
+    }
+    /// The RD line while a status register is selected. `reg` is
+    /// CA2 CA1 CA0 SEL.
+    fn sense(&self, reg: u8, now: u64) -> bool {
+        if !self.connected {
+            return true;
+        }
+        match reg {
+            0b0000 => self.outward,
+            0b0001 => self.disk.is_none(),
+            0b0010 => now >= self.step_done_at,
+            0b0011 => self.disk.as_ref().is_some_and(|d| !d.write_protected),
+            0b0100 => !self.motor,
+            0b0101 => self.track != 0,
+            0b0111 => {
+                // 60 pulses per revolution
+                let rev = crate::gcr::track_bits(self.track) as u64 * BIT_CLOCKS;
+                self.spinning() && now % rev * 120 / rev & 1 != 0
+            }
+            0b1100 => true, // double-sided drive
+            0b1101 => !(self.spinning() && now >= self.ready_at && now >= self.step_done_at),
+            0b1110 => false, // drive installed
+            _ => true,
+        }
+    }
+    fn command(&mut self, reg: u8, now: u64) {
+        if !self.connected {
+            return;
+        }
+        match reg {
+            0b0000 => self.outward = false,
+            0b1000 => self.outward = true,
+            0b0010 => {
+                self.track = if self.outward { self.track.saturating_sub(1) } else { (self.track + 1).min(79) };
+                self.step_done_at = now + STEP_TIME;
+            }
+            0b0100 => {
+                if !self.motor {
+                    self.motor = true;
+                    self.ready_at = now + SPIN_UP;
+                }
+            }
+            0b1100 => self.motor = false,
+            0b1110 => {
+                if let Some(mut d) = self.disk.take() {
+                    d.flush();
+                    self.ejected = Some(d);
+                }
+                self.motor = false;
+            }
+            _ => {}
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct Iwm {
+    /// CA0, CA1, CA2, LSTRB, ENABLE, SELECT, Q6, Q7 from bit 0.
+    lines: u8,
+    mode: u8,
+    pub drives: [Drive; 2],
+
+    /// Time up to which the data path has been simulated, on a bit boundary.
+    synced: u64,
+    shift: u8,
+    data: u8,
+
+    write_buffer: Option<u8>,
+    /// End of the byte being shifted out, while writing.
+    write_until: Option<u64>,
+    underrun: bool,
+}
+
+const LSTRB: u8 = 8;
+const ENABLE: u8 = 16;
+const SELECT: u8 = 32;
+const Q6: u8 = 64;
+const Q7: u8 = 128;
+
+impl Iwm {
+    pub fn new() -> Self {
+        let mut s = Self::default();
+        s.drives[0].connected = true;
+        s
+    }
+    pub fn reset(&mut self) {
+        self.lines = 0;
+        self.mode = 0;
+        self.write_until = None;
+    }
+    fn selected(&self) -> usize {
+        (self.lines & SELECT != 0) as usize
+    }
+    pub fn active(&self) -> bool {
+        self.lines & ENABLE != 0 && self.drives[self.selected()].motor
+    }
+    fn reg(&self, sel: bool) -> u8 {
+        (self.lines >> 2 & 1) << 3 | (self.lines >> 1 & 1) << 2 | (self.lines & 1) << 1 | sel as u8
+    }
+
+    /// Any access flips one state line, then reads or writes a register.
+    fn touch(&mut self, addr: u8, sel: bool, now: u64) {
+        self.catch_up(sel, now);
+        let bit = 1 << (addr >> 1 & 7);
+        let was = self.lines;
+        if addr & 1 != 0 {
+            self.lines |= bit
+        } else {
+            self.lines &= !bit
+        }
+        if self.lines & !was & LSTRB != 0 && self.lines & ENABLE != 0 {
+            let (reg, d) = (self.reg(sel), self.selected());
+            // For commands CA2 is the value written, so SEL picks the latch.
+            self.drives[d].command(reg, now);
+        }
+        if was & Q7 != 0 && self.lines & Q7 == 0 {
+            self.write_until = None;
+            self.write_buffer = None;
+            self.shift = 0;
+        }
+        if was & Q7 == 0 && self.lines & Q7 != 0 {
+            self.underrun = false;
+        }
+    }
+    pub fn read(&mut self, addr: u8, sel: bool, now: u64) -> u8 {
+        self.touch(addr, sel, now);
+        match (self.lines & Q7 != 0, self.lines & Q6 != 0) {
+            (false, false) => {
+                if self.lines & ENABLE == 0 {
+                    return 0xff;
+                }
+                let v = self.data;
+                if v & 0x80 != 0 {
+                    self.data = 0;
+                }
+                v
+            }
+            (false, true) => {
+                let on = self.lines & ENABLE != 0;
+                let sense = !on || self.drives[self.selected()].sense(self.reg(sel), now);
+                (sense as u8) << 7 | (on as u8) << 5 | self.mode & 0x1f
+            }
+            (true, false) => (self.write_buffer.is_none() as u8) << 7 | (!self.underrun as u8) << 6 | 0x3f,
+            (true, true) => 0xff,
+        }
+    }
+    pub fn write(&mut self, addr: u8, sel: bool, now: u64, v: u8) {
+        self.touch(addr, sel, now);
+        if self.lines & (Q6 | Q7) != Q6 | Q7 {
+            return;
+        }
+        if self.lines & ENABLE == 0 {
+            self.mode = v;
+            return;
+        }
+        self.write_buffer = Some(v);
+        if self.write_until.is_none() && !self.underrun {
+            self.start_byte(sel, now);
+        }
+    }
+
+    /// The side being read or written: SEL, while RDDATA is addressed.
+    fn head(&self, sel: bool) -> usize {
+        sel as usize
+    }
+    /// Move the buffered byte to the shifter and onto the disk.
+    fn start_byte(&mut self, sel: bool, at: u64) {
+        let Some(b) = self.write_buffer.take() else {
+            self.write_until = None;
+            self.underrun = true;
+            return;
+        };
+        self.write_until = Some(at + 8 * BIT_CLOCKS);
+        let head = self.head(sel);
+        let sel = self.selected();
+        let d = &mut self.drives[sel];
+        let t = d.track;
+        if !d.spinning() {
+            return;
+        }
+        let Some(disk) = d.disk.as_mut().filter(|d| !d.write_protected) else { return };
+        if let Some(track) = disk.track(t, head) {
+            let mut pos = (at / BIT_CLOCKS) as usize % track.len;
+            track.put_byte(&mut pos, b);
+            disk.touched(t, head);
+        }
+    }
+
+    /// Simulate the data path up to `now`.
+    fn catch_up(&mut self, sel: bool, now: u64) {
+        if self.lines & ENABLE == 0 {
+            self.synced = now;
+            return;
+        }
+        if self.lines & Q7 != 0 {
+            while let Some(end) = self.write_until.filter(|&e| e <= now) {
+                self.start_byte(sel, end);
+            }
+            self.synced = now;
+            return;
+        }
+        let head = self.head(sel);
+        let d = &mut self.drives[(self.lines & SELECT != 0) as usize];
+        let t = d.track;
+        let on = d.spinning() && now >= d.step_done_at;
+        let mut from = self.synced / BIT_CLOCKS;
+        let to = now / BIT_CLOCKS;
+        self.synced = now;
+        let reading = self.lines & 7 == 4;
+        if !on || !reading {
+            return;
+        }
+        let Some(track) = d.disk.as_mut().and_then(|d| d.track(t, head)) else { return };
+        // Only the last few bytes matter after a long gap.
+        from = from.max(to.saturating_sub(2000));
+        for i in from..to {
+            self.shift = self.shift << 1 | track.get(i as usize % track.len) as u8;
+            if self.shift & 0x80 != 0 {
+                self.data = self.shift;
+                self.shift = 0;
+            }
+        }
+    }
+    /// SEL moved: finish reading from the old head first.
+    pub fn before_select_change(&mut self, sel: bool, now: u64) {
+        self.catch_up(sel, now);
+    }
+}

@@ -1,0 +1,9 @@
+[package]
+name = "fridge-core"
+description = "Mac hardware for Fridge68: machines and devices, no host dependencies"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+fridge-cpu = { path = "../fridge-cpu" }

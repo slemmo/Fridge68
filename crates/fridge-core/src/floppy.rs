@@ -1,0 +1,162 @@
+//! 400K and 800K disk images: raw sectors or DiskCopy 4.2.
+
+use crate::gcr::{self, Track};
+
+#[derive(Clone, Debug)]
+pub struct Floppy {
+    data: Vec<u8>,
+    tags: Vec<u8>,
+    sides: usize,
+    format: u8,
+    /// The DiskCopy header, if the file had one.
+    header: Option<Vec<u8>>,
+    pub write_protected: bool,
+    pub modified: bool,
+    tracks: Vec<Option<Track>>,
+    dirty: Vec<bool>,
+}
+
+fn be32(b: &[u8], at: usize) -> usize {
+    u32::from_be_bytes(b[at..at + 4].try_into().unwrap()) as usize
+}
+
+impl Floppy {
+    pub fn from_file(bytes: Vec<u8>) -> Result<Self, String> {
+        let (data, tags, header) = match bytes.len() {
+            409_600 | 819_200 => (bytes, vec![], None),
+            n if n > 84 && bytes[82..84] == [1, 0] => {
+                let (d, t) = (be32(&bytes, 64), be32(&bytes, 68));
+                if n < 84 + d + t || !matches!(d, 409_600 | 819_200) {
+                    return Err(format!("DiskCopy image of {} KB: only 400K and 800K disks work in a Plus", d / 1024));
+                }
+                (bytes[84..84 + d].to_vec(), bytes[84 + d..84 + d + t].to_vec(), Some(bytes[..84].to_vec()))
+            }
+            n => return Err(format!("not a 400K or 800K floppy image ({n} bytes)")),
+        };
+        let sectors = data.len() / 512;
+        let sides = if sectors == 800 { 1 } else { 2 };
+        let mut tags = tags;
+        tags.resize(sectors * gcr::TAG, 0);
+        let format = match &header {
+            Some(h) if sides == 2 => h[81],
+            _ if sides == 2 => 0x22,
+            _ => 0x02,
+        };
+        Ok(Self {
+            data,
+            tags,
+            sides,
+            format,
+            header,
+            write_protected: false,
+            modified: false,
+            tracks: vec![None; 160],
+            dirty: vec![false; 160],
+        })
+    }
+    pub fn blank(sides: usize) -> Self {
+        Self::from_file(vec![0; 409_600 * sides]).unwrap()
+    }
+    /// The image in the format it came in, with everything written so far.
+    pub fn to_file(&mut self) -> Vec<u8> {
+        self.flush();
+        let Some(h) = &self.header else { return self.data.clone() };
+        let mut out = h.clone();
+        let sum = |b: &[u8]| {
+            b.chunks_exact(2).fold(0u32, |s, w| {
+                s.wrapping_add(u16::from_be_bytes([w[0], w[1]]) as u32).rotate_right(1)
+            })
+        };
+        out[72..76].copy_from_slice(&sum(&self.data).to_be_bytes());
+        let with_tags = be32(h, 68) != 0;
+        if with_tags {
+            // The first sector's tags are left out of the checksum.
+            out[76..80].copy_from_slice(&sum(&self.tags[12..]).to_be_bytes());
+        }
+        out.extend(&self.data);
+        if with_tags {
+            out.extend(&self.tags);
+        }
+        out
+    }
+
+    /// The bits under a head, or None for the unused side of a 400K disk.
+    pub fn track(&mut self, track: usize, side: usize) -> Option<&mut Track> {
+        if side >= self.sides || track >= 80 {
+            return None;
+        }
+        let i = track * 2 + side;
+        if self.tracks[i].is_none() {
+            let base = self.block(track, side, 0);
+            let (data, tags) = (&self.data, &self.tags);
+            self.tracks[i] = Some(gcr::encode_track(track, side, self.format, |s| {
+                let b = base + s;
+                (&tags[b * 12..][..12], &data[b * 512..][..512])
+            }));
+        }
+        self.tracks[i].as_mut()
+    }
+    fn block(&self, track: usize, side: usize, sector: usize) -> usize {
+        let before: usize = (0..track).map(gcr::sectors_on).sum();
+        before * self.sides + side * gcr::sectors_on(track) + sector
+    }
+    pub fn touched(&mut self, track: usize, side: usize) {
+        self.dirty[track * 2 + side] = true;
+        self.modified = true;
+    }
+    /// Bring the sector data up to date with the written tracks.
+    pub fn flush(&mut self) {
+        for i in 0..160 {
+            if !std::mem::take(&mut self.dirty[i]) {
+                continue;
+            }
+            let (track, side) = (i / 2, i % 2);
+            for s in self.tracks[i].as_ref().map(Track::decode).unwrap_or_default() {
+                if s.track == track && s.side == side && s.number < gcr::sectors_on(track) {
+                    let b = self.block(track, side, s.number);
+                    self.tags[b * 12..][..12].copy_from_slice(&s.body[..12]);
+                    self.data[b * 512..][..512].copy_from_slice(&s.body[12..]);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blocks_cover_the_disk_once() {
+        for sides in [1, 2] {
+            let f = Floppy::blank(sides);
+            let mut seen = vec![false; 800 * sides];
+            for t in 0..80 {
+                for side in 0..sides {
+                    for s in 0..gcr::sectors_on(t) {
+                        assert!(!std::mem::replace(&mut seen[f.block(t, side, s)], true));
+                    }
+                }
+            }
+            assert!(seen.iter().all(|&x| x));
+        }
+    }
+
+    #[test]
+    fn disk_copy_round_trip() {
+        let mut file = vec![0u8; 84];
+        file[64..68].copy_from_slice(&819_200u32.to_be_bytes());
+        file[68..72].copy_from_slice(&19_200u32.to_be_bytes());
+        file[80..84].copy_from_slice(&[1, 0x22, 1, 0]);
+        file.extend((0..819_200 + 19_200).map(|i| (i * 13 >> 4) as u8));
+        let mut f = Floppy::from_file(file.clone()).unwrap();
+        for t in 0..80 {
+            for s in 0..2 {
+                f.track(t, s);
+                f.touched(t, s);
+            }
+        }
+        let out = f.to_file();
+        assert!(out[84..] == file[84..]);
+    }
+}

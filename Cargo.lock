@@ -3,5 +3,20 @@
 version = 4
 
 [[package]]
+name = "fridge-cli"
+version = "0.1.0"
+dependencies = [
+ "fridge-core",
+ "fridge-cpu",
+]
+
+[[package]]
+name = "fridge-core"
+version = "0.1.0"
+dependencies = [
+ "fridge-cpu",
+]
+
+[[package]]
 name = "fridge-cpu"
 version = "0.1.0"

@@ -1,0 +1,244 @@
+//! Boots a Mac without a window. A script of timed actions drives the mouse
+//! and keyboard and saves screenshots, which makes boots testable anywhere.
+
+use fridge_core::disk::FileDisk;
+use fridge_core::floppy::Floppy;
+use fridge_core::plus::{CLOCK_HZ, HEIGHT, WIDTH};
+use fridge_core::MacPlus;
+use std::path::{Path, PathBuf};
+
+const USAGE: &str = "\
+usage: fridge68 --rom FILE [options]
+
+  --ram MB            1, 2, 2.5 or 4 (default 4)
+  --floppy FILE       disk in the internal drive (repeat for the external one)
+  --hd ID=FILE        SCSI hard disk image, opened read-only unless --write
+  --write             let the Mac change the disk image files
+  --seconds N         emulated time to run (default 30)
+  --out DIR           where screenshots go (default .)
+  --wav FILE          save the sound
+  --do T:ACTION       at T seconds: shot=NAME, move=DX,DY, click, down, up,
+                      key=CODE, keydown=CODE, keyup=CODE (Mac key codes),
+                      floppy=FILE (insert into the internal drive)
+  --state             print the machine state at the end
+  --trace N           print the last N instruction addresses at the end
+";
+
+fn fail(m: impl std::fmt::Display) -> ! {
+    eprintln!("fridge68: {m}");
+    std::process::exit(1)
+}
+fn load(p: &str) -> Vec<u8> {
+    std::fs::read(p).unwrap_or_else(|e| fail(format!("{p}: {e}")))
+}
+fn open_floppy(p: &str, write: bool) -> Floppy {
+    let mut f = Floppy::from_file(load(p)).unwrap_or_else(|e| fail(format!("{p}: {e}")));
+    f.write_protected = !write;
+    f
+}
+
+fn main() {
+    let mut args = std::env::args().skip(1);
+    let (mut rom, mut ram, mut seconds) = (None, 4.0f64, 30.0f64);
+    let (mut floppies, mut disks, mut actions) = (vec![], vec![], vec![]);
+    let (mut write, mut state, mut trace, mut wav) = (false, false, 0usize, None);
+    let mut out = PathBuf::from(".");
+    while let Some(a) = args.next() {
+        let mut val = || args.next().unwrap_or_else(|| fail(format!("{a} needs a value\n{USAGE}")));
+        match a.as_str() {
+            "--rom" => rom = Some(val()),
+            "--ram" => ram = val().parse().unwrap_or_else(|_| fail("bad --ram")),
+            "--floppy" => floppies.push(val()),
+            "--hd" => {
+                let v = val();
+                let (id, f) = v.split_once('=').unwrap_or_else(|| fail("--hd wants ID=FILE"));
+                let id = id.parse::<usize>().ok().filter(|&i| i < 7).unwrap_or_else(|| fail("SCSI IDs are 0 to 6"));
+                disks.push((id, f.to_string()));
+            }
+            "--write" => write = true,
+            "--seconds" => seconds = val().parse().unwrap_or_else(|_| fail("bad --seconds")),
+            "--out" => out = val().into(),
+            "--wav" => wav = Some(val()),
+            "--do" => {
+                let v = val();
+                let (t, act) = v.split_once(':').unwrap_or_else(|| fail("--do wants T:ACTION"));
+                actions.push((t.parse::<f64>().unwrap_or_else(|_| fail("bad time in --do")), act.to_string()));
+            }
+            "--state" => state = true,
+            "--trace" => trace = val().parse().unwrap_or_else(|_| fail("bad --trace")),
+            "--help" | "-h" => return print!("{USAGE}"),
+            _ => fail(format!("unknown option {a}\n{USAGE}")),
+        }
+    }
+    let rom = load(&rom.unwrap_or_else(|| fail(USAGE)));
+    let mut mac = MacPlus::new(rom, (ram * 1048576.0) as usize).unwrap_or_else(|e| fail(e));
+    for (i, f) in floppies.iter().take(2).enumerate() {
+        mac.bus.iwm.drives[i].connected = true;
+        mac.bus.iwm.drives[i].disk = Some(open_floppy(f, write));
+    }
+    for (id, f) in &disks {
+        let d = FileDisk::open(Path::new(f), !write).unwrap_or_else(|e| fail(format!("{f}: {e}")));
+        mac.bus.scsi.attach(*id, Box::new(d));
+    }
+
+    actions.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut actions = actions.into_iter().peekable();
+    let started = std::time::Instant::now();
+    let mut sound = vec![];
+    let mut ring = std::collections::VecDeque::new();
+    let end = (seconds * CLOCK_HZ as f64) as u64;
+    while mac.bus.now < end {
+        while let Some((_, act)) = actions.next_if(|a| a.0 * CLOCK_HZ as f64 <= mac.bus.now as f64) {
+            perform(&mut mac, &act, &out, write);
+        }
+        if trace > 0 {
+            let f = mac.bus.frames;
+            while mac.bus.frames == f {
+                if ring.len() == trace {
+                    ring.pop_front();
+                }
+                ring.push_back((mac.cpu.instruction_address(), mac.cpu.ir));
+                mac.cpu.step(&mut mac.bus);
+            }
+        } else {
+            mac.run_frame();
+        }
+        if wav.is_some() {
+            sound.append(&mut mac.bus.audio);
+        } else {
+            mac.bus.audio.clear();
+        }
+        for d in 0..2 {
+            if mac.bus.iwm.drives[d].ejected.take().is_some() {
+                eprintln!("[{:.2}s] drive {d}: disk ejected", mac.bus.now as f64 / CLOCK_HZ as f64);
+            }
+        }
+    }
+    let took = started.elapsed().as_secs_f64();
+    eprintln!(
+        "{seconds} emulated seconds in {took:.2} s ({:.0}x), {:.2} MIPS emulated",
+        seconds / took,
+        mac.cpu.instructions as f64 / seconds / 1e6
+    );
+    for (a, op) in ring {
+        println!("{a:06x}: {op:04x}");
+    }
+    if state {
+        let c = &mac.cpu;
+        println!("pc {:06x} sr {:04x} halted {} stopped {}", c.instruction_address(), c.sr(), c.is_halted(), c.is_stopped());
+        println!("d {:08x?}\na {:08x?}", c.d, c.a);
+        for (i, d) in mac.bus.iwm.drives.iter().enumerate() {
+            println!("drive {i}: track {} motor {} disk {}", d.track_number(), d.motor_on(), d.disk.is_some());
+        }
+    }
+    if let Some(p) = wav {
+        std::fs::write(&p, wav_file(&sound)).unwrap_or_else(|e| fail(format!("{p}: {e}")));
+    }
+    if write {
+        for (i, f) in floppies.iter().take(2).enumerate() {
+            if let Some(d) = mac.bus.iwm.drives[i].disk.as_mut().filter(|d| d.modified) {
+                std::fs::write(f, d.to_file()).unwrap_or_else(|e| fail(format!("{f}: {e}")));
+            }
+        }
+    }
+}
+
+fn perform(mac: &mut MacPlus, act: &str, out: &Path, write: bool) {
+    let (name, arg) = act.split_once('=').unwrap_or((act, ""));
+    let code = || {
+        let a = arg.trim_start_matches("0x");
+        u8::from_str_radix(a, if a.len() < arg.len() { 16 } else { 10 }).unwrap_or_else(|_| fail(format!("bad key {arg}")))
+    };
+    let wait = |mac: &mut MacPlus, frames| (0..frames).for_each(|_| mac.run_frame());
+    match name {
+        "shot" => {
+            let p = out.join(format!("{arg}.png"));
+            std::fs::write(&p, png(&mac.bus.screen)).unwrap_or_else(|e| fail(format!("{}: {e}", p.display())));
+        }
+        "move" => {
+            let (x, y) = arg.split_once(',').unwrap_or_else(|| fail("move=DX,DY"));
+            let n = |s: &str| s.parse().unwrap_or_else(|_| fail(format!("bad number {s}")));
+            // Slowly, so that the Mac's mouse acceleration stays out of it.
+            let (mut x, mut y): (i32, i32) = (n(x), n(y));
+            while (x, y) != (0, 0) {
+                let (sx, sy) = (x.clamp(-2, 2), y.clamp(-2, 2));
+                mac.move_mouse(sx, sy);
+                (x, y) = (x - sx, y - sy);
+                wait(mac, 1);
+            }
+        }
+        "down" | "up" => mac.bus.mouse_button = name == "down",
+        "click" => {
+            mac.bus.mouse_button = true;
+            wait(mac, 6);
+            mac.bus.mouse_button = false;
+            wait(mac, 6);
+        }
+        "key" => {
+            mac.key(code(), true);
+            wait(mac, 4);
+            mac.key(code(), false);
+            wait(mac, 4);
+        }
+        "keydown" => mac.key(code(), true),
+        "keyup" => mac.key(code(), false),
+        "floppy" => mac.bus.iwm.drives[0].disk = Some(open_floppy(arg, write)),
+        _ => fail(format!("unknown action {act}")),
+    }
+}
+
+/// 1-bit greyscale PNG, using stored (uncompressed) deflate blocks.
+fn png(screen: &[u8]) -> Vec<u8> {
+    let mut raw = vec![];
+    for row in screen.chunks(WIDTH / 8) {
+        raw.push(0);
+        raw.extend(row.iter().map(|b| !b));
+    }
+    let mut z = vec![0x78, 1];
+    let n = raw.len() as u16;
+    z.push(1);
+    z.extend(n.to_le_bytes());
+    z.extend((!n).to_le_bytes());
+    z.extend(&raw);
+    let (a, b) = raw.iter().fold((1u32, 0u32), |(a, b), &v| {
+        let a = (a + v as u32) % 65521;
+        (a, (b + a) % 65521)
+    });
+    z.extend((b << 16 | a).to_be_bytes());
+
+    let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut chunk = |kind: &[u8; 4], body: &[u8]| {
+        out.extend((body.len() as u32).to_be_bytes());
+        let mut crc = !0u32;
+        for &b in kind.iter().chain(body) {
+            crc ^= b as u32;
+            for _ in 0..8 {
+                crc = crc >> 1 ^ if crc & 1 != 0 { 0xedb8_8320 } else { 0 };
+            }
+        }
+        out.extend(kind);
+        out.extend(body);
+        out.extend((!crc).to_be_bytes());
+    };
+    let mut head = vec![];
+    head.extend((WIDTH as u32).to_be_bytes());
+    head.extend((HEIGHT as u32).to_be_bytes());
+    head.extend([1, 0, 0, 0, 0]);
+    chunk(b"IHDR", &head);
+    chunk(b"IDAT", &z);
+    chunk(b"IEND", &[]);
+    out
+}
+
+fn wav_file(s: &[i16]) -> Vec<u8> {
+    let (rate, bytes) = (22_255u32, s.len() as u32 * 2);
+    let mut o = b"RIFF".to_vec();
+    o.extend((36 + bytes).to_le_bytes());
+    o.extend(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
+    o.extend(rate.to_le_bytes());
+    o.extend((rate * 2).to_le_bytes());
+    o.extend(b"\x02\0\x10\0data");
+    o.extend(bytes.to_le_bytes());
+    s.iter().for_each(|v| o.extend(v.to_le_bytes()));
+    o
+}
