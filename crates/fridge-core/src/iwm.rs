@@ -72,6 +72,9 @@ impl Drive {
             0b1010 => self.superdrive,
             // Two pulses of 2 ms per revolution.
             0b0111 if self.mfm => self.spinning() && now % (100 * MS) < 2 * MS,
+            // The read data lines of the two heads; in MFM mode they carry the
+            // index pulse, which the ROM waits for before formatting a track.
+            0b1000 | 0b1001 if self.mfm => self.spinning() && now % (200 * MS) < 2 * MS,
             // High-density disk in place, active low.
             0b1111 => !(self.superdrive && self.disk.as_ref().is_some_and(|d| d.mfm_sectors() == 18)),
             0b0111 => {
