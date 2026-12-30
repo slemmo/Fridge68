@@ -141,6 +141,10 @@ fn main() {
         } else {
             mac.audio().clear();
         }
+        if mac.powered_off() {
+            eprintln!("[{:.2}s] the Mac has switched itself off", mac.now() as f64 / clock_hz as f64);
+            break;
+        }
         for d in 0..2 {
             if let Some(disk) = mac.drives()[d].ejected.take() {
                 save_floppy(&floppies[d], disk);
@@ -148,9 +152,10 @@ fn main() {
             }
         }
     }
+    let seconds = mac.now() as f64 / clock_hz as f64;
     let took = started.elapsed().as_secs_f64();
     eprintln!(
-        "{seconds} emulated seconds in {took:.2} s ({:.0}x), {:.2} MIPS emulated",
+        "{seconds:.0} emulated seconds in {took:.2} s ({:.0}x), {:.2} MIPS emulated",
         seconds / took,
         mac.instructions() as f64 / seconds / 1e6
     );
