@@ -95,6 +95,7 @@ fn main() {
         mac.drives()[i].connected = true;
         mac.drives()[i].disk = Some(open_floppy(f, write));
     }
+    floppies.resize(2, String::new());
     for (id, f) in &disks {
         let d = FileDisk::open(Path::new(f), !write).unwrap_or_else(|e| fail(format!("{f}: {e}")));
         mac.scsi().attach(*id, Box::new(d));
@@ -108,6 +109,9 @@ fn main() {
     let end = (seconds * clock_hz as f64) as u64;
     while mac.now() < end {
         while let Some((_, act)) = actions.next_if(|a| a.0 * clock_hz as f64 <= mac.now() as f64) {
+            if let Some(f) = act.strip_prefix("floppy=") {
+                floppies[0] = f.to_string();
+            }
             perform(mac, &act, &out, write);
         }
         if mac.now() as f64 >= traps * clock_hz as f64 {
@@ -136,7 +140,8 @@ fn main() {
             mac.audio().clear();
         }
         for d in 0..2 {
-            if mac.drives()[d].ejected.take().is_some() {
+            if let Some(disk) = mac.drives()[d].ejected.take() {
+                save_floppy(&floppies[d], disk);
                 eprintln!("[{:.2}s] drive {d}: disk ejected", mac.now() as f64 / clock_hz as f64);
             }
         }
@@ -163,12 +168,16 @@ fn main() {
     if let Some(p) = wav {
         std::fs::write(&p, wav_file(&sound)).unwrap_or_else(|e| fail(format!("{p}: {e}")));
     }
-    if write {
-        for (i, f) in floppies.iter().take(2).enumerate() {
-            if let Some(d) = mac.drives()[i].disk.as_mut().filter(|d| d.modified) {
-                std::fs::write(f, d.to_file()).unwrap_or_else(|e| fail(format!("{f}: {e}")));
-            }
+    for (i, f) in floppies.iter().enumerate() {
+        if let Some(d) = mac.drives()[i].disk.take() {
+            save_floppy(f, d);
         }
+    }
+}
+
+fn save_floppy(f: &str, mut d: Floppy) {
+    if d.modified && !d.write_protected {
+        std::fs::write(f, d.to_file()).unwrap_or_else(|e| fail(format!("{f}: {e}")));
     }
 }
 
