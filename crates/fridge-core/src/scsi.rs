@@ -121,7 +121,14 @@ impl Scsi {
     fn phase_match(&self) -> bool {
         self.phase.lines() == self.tcr & 7
     }
-    fn drq(&self) -> bool {
+    pub fn irq(&self) -> bool {
+        self.irq
+    }
+    /// A pseudo-DMA access would not have to wait.
+    pub fn ready(&self) -> bool {
+        self.dma_ready()
+    }
+    pub fn drq(&self) -> bool {
         self.sent || self.dma_ready()
     }
     /// A pseudo-DMA access now would move a byte across the bus.
@@ -156,10 +163,13 @@ impl Scsi {
             2 => self.mr,
             3 => self.tcr,
             4 => {
+                // While receiving in DMA mode the chip takes each byte at once and
+                // answers the target itself, so its REQ is already gone.
+                let taken = self.phase == Phase::DataIn && self.dma_ready();
                 let busy = self.phase != Phase::Free || self.icr & ICR_BSY != 0;
                 self.icr & ICR_RST
                     | (busy as u8) << 6
-                    | (self.req as u8) << 5
+                    | ((self.req && !taken) as u8) << 5
                     | self.phase.lines() << 2
                     | (self.icr & ICR_SEL) >> 1
             }

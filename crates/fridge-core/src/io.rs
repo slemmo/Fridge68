@@ -1,0 +1,224 @@
+//! The chips that every Mac from the II family on has around its VIA1.
+//!
+//! They keep the time of the 7.8336 MHz clock that the whole family shares,
+//! whatever the speed of the processor. The Mac around them converts.
+
+use crate::adb::{Adb, Shift};
+use crate::asc::Asc;
+use crate::rtc::Rtc;
+use crate::scc::Scc;
+use crate::scsi::Scsi;
+use crate::swim::Swim;
+use crate::via::{self, Effect, Via};
+
+pub const HZ: u64 = 7_833_600;
+/// Clocks per tick of the VIA timers.
+pub const E: u64 = 10;
+/// One sound sample, or one scan line of a compact Mac.
+pub const SAMPLE: u64 = 352;
+/// The tick of the Mac OS clock, 60.15 Hz.
+const TICK: u64 = SAMPLE * 370;
+
+const VIA1: usize = 0;
+const ADB: usize = 1;
+const SECOND: usize = 2;
+const SCC: usize = 3;
+const SOUND: usize = 4;
+const TICK60: usize = 5;
+
+/// Interrupt lines that go on to a second VIA or its replacement. They are
+/// numbered like the flags there.
+pub const SCSI_DRQ: u8 = via::IRQ_CA2;
+pub const SCSI_IRQ: u8 = via::IRQ_CB2;
+pub const SOUND_IRQ: u8 = via::IRQ_CB1;
+
+pub struct Io {
+    pub via1: Via,
+    pub adb: Adb,
+    pub scc: Scc,
+    pub swim: Swim,
+    pub scsi: Scsi,
+    pub asc: Asc,
+    pub rtc: Rtc,
+    /// Signed samples since last taken.
+    pub audio: Vec<i16>,
+    /// Lines that have become active since last taken.
+    edges: u8,
+    scsi_lines: u8,
+    due: [u64; 6],
+}
+
+impl Io {
+    /// `ticks`: something other than a VIA2 timer drives the 60.15 Hz input.
+    pub fn new(ticks: bool) -> Self {
+        let mut due = [u64::MAX; 6];
+        due[SECOND] = HZ;
+        due[SOUND] = SAMPLE;
+        if ticks {
+            due[TICK60] = TICK;
+        }
+        Self {
+            via1: Via::new(),
+            adb: Adb::default(),
+            scc: Scc::default(),
+            swim: Swim::new(),
+            scsi: Scsi::default(),
+            asc: Asc::default(),
+            rtc: Rtc::default(),
+            audio: vec![],
+            edges: 0,
+            scsi_lines: 0,
+            due,
+        }
+    }
+    pub fn reset(&mut self, now: u64) {
+        self.via1.reset();
+        self.scc.reset();
+        self.swim.reset();
+        self.scsi.reset();
+        self.asc.reset();
+        self.adb.set_state(3, now);
+        self.via_changed();
+    }
+
+    pub fn next(&self) -> u64 {
+        *self.due.iter().min().unwrap()
+    }
+    pub fn take_edges(&mut self) -> u8 {
+        std::mem::take(&mut self.edges)
+    }
+    /// Do whatever is due up to `now`.
+    pub fn run(&mut self, now: u64) {
+        loop {
+            let (i, &at) = self.due.iter().enumerate().min_by_key(|(_, &t)| t).unwrap();
+            if at > now {
+                return;
+            }
+            match i {
+                VIA1 => {
+                    self.via1.advance(at / E);
+                    self.via_changed();
+                }
+                ADB => {
+                    let out = (self.via1.shift_mode() == 7).then_some(self.via1.sr);
+                    match self.adb.event(at, out) {
+                        Shift::Nothing => {}
+                        Shift::Out => self.via1.raise(via::IRQ_SR),
+                        Shift::In(b) => {
+                            if out.is_none() {
+                                self.via1.sr = b;
+                            }
+                            self.via1.raise(via::IRQ_SR);
+                        }
+                    }
+                    self.due[ADB] = self.adb.deadline;
+                }
+                SECOND => {
+                    self.rtc.seconds = self.rtc.seconds.wrapping_add(1);
+                    self.via1.raise(via::IRQ_CA2);
+                    self.due[SECOND] = at + HZ;
+                }
+                SCC => {
+                    self.scc.event(at);
+                    self.due[SCC] = self.scc.next_event();
+                }
+                SOUND => {
+                    let s = self.asc.sample();
+                    self.audio.push(s);
+                    if self.audio.len() > 1 << 20 {
+                        self.audio.clear(); // 47 seconds unread: nobody is listening
+                    }
+                    self.asc_changed();
+                    self.due[SOUND] = at + SAMPLE;
+                }
+                _ => {
+                    self.via1.raise(via::IRQ_CA1);
+                    self.due[TICK60] = at + TICK;
+                }
+            }
+        }
+    }
+    fn via_changed(&mut self) {
+        self.due[VIA1] = self.via1.next_tick().saturating_mul(E);
+    }
+    fn asc_changed(&mut self) {
+        if self.asc.take_irq() {
+            self.edges |= SOUND_IRQ;
+        }
+    }
+    /// The interrupt and data request lines of the SCSI chip.
+    pub fn scsi_lines(&self) -> u8 {
+        self.scsi.irq() as u8 * SCSI_IRQ | self.scsi.drq() as u8 * SCSI_DRQ
+    }
+    fn scsi_changed(&mut self) {
+        let lines = self.scsi_lines();
+        self.edges |= lines & !std::mem::replace(&mut self.scsi_lines, lines);
+    }
+
+    /// `pins_a` is what the board puts on port A.
+    pub fn via1(&mut self, reg: u8, now: u64, pins_a: u8, write: Option<u8>) -> u8 {
+        let tick = now / E;
+        let mut result = 0;
+        match write {
+            Some(v) => {
+                if matches!(reg, 1 | 3 | 15) {
+                    let sel = self.sel();
+                    self.swim.before_select_change(sel, now);
+                }
+                if let Effect::PortB = self.via1.write(reg, tick, v) {
+                    let b = self.via1.port_b(0xff);
+                    self.rtc.lines(b & 1 != 0, b & 2 != 0, b & 4 != 0);
+                    self.adb.set_state(b >> 4 & 3, now);
+                    self.due[ADB] = self.adb.deadline;
+                }
+            }
+            None => {
+                let pins_b = self.rtc.data_out as u8 | (self.adb.int_high as u8) << 3 | 0xf6;
+                result = self.via1.read(reg, tick, pins_a, pins_b);
+            }
+        }
+        self.via_changed();
+        result
+    }
+    fn sel(&self) -> bool {
+        self.via1.port_a(0xff) & 0x20 != 0
+    }
+    pub fn scc(&mut self, a: u32, now: u64, write: Option<u8>) -> u8 {
+        let (ch, data) = ((a >> 1 & 1) as usize, a & 4 != 0);
+        let mut result = 0;
+        match write {
+            Some(v) => self.scc.write(ch, data, v, now),
+            None => result = self.scc.read(ch, data),
+        }
+        self.due[SCC] = self.scc.next_event();
+        result
+    }
+    pub fn scsi(&mut self, reg: u8, dma: bool, write: Option<u8>) -> u8 {
+        let mut result = 0;
+        match write {
+            Some(v) => self.scsi.write(reg, dma, v),
+            None => result = self.scsi.read(reg, dma),
+        }
+        self.scsi_changed();
+        result
+    }
+    pub fn asc(&mut self, a: u32, write: Option<u8>) -> u8 {
+        let mut result = 0;
+        match write {
+            Some(v) => self.asc.write(a, v),
+            None => result = self.asc.read(a),
+        }
+        self.asc_changed();
+        result
+    }
+    pub fn swim(&mut self, reg: u8, now: u64, write: Option<u8>) -> u8 {
+        let sel = self.sel();
+        match write {
+            Some(v) => {
+                self.swim.write(reg, sel, now, v);
+                0
+            }
+            None => self.swim.read(reg, sel, now),
+        }
+    }
+}

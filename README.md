@@ -3,7 +3,7 @@
 A 68k Macintosh emulator written from scratch, aimed at Apple silicon Macs.
 The goal is every generation from the 68000 to the 68040, at the exact original
 speed or as fast as the host allows. This is early work: so far it emulates the
-Mac Plus.
+Mac Plus, SE/30 and IIci.
 
 ## State
 
@@ -17,9 +17,14 @@ Mac Plus.
   host can be a hard disk too. Speed follows the
   documented clocks and has not been compared with a real Mac.
 
+- **SE/30 and IIci**: 68030 with caches and memory management, 68882, ADB,
+  SuperDrive (1.44 MB), stereo sound chip, and colour video on the IIci. Both run
+  System 6.0.8 from floppy and hard disk. 68030 timing follows Motorola's
+  published figures and is close, not exact.
+
 ## You need
 
-Rust, and your own Mac Plus ROM (128 KB). ROMs and Apple software are not
+Rust, and the ROM of a Mac Plus (128 KB), SE/30 (256 KB) or IIci (512 KB). ROMs and Apple software are not
 included and must not be committed.
 
     cargo build --release

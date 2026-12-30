@@ -63,7 +63,9 @@ impl Swim {
     }
     /// SEL moved: finish reading from the old head first.
     pub fn before_select_change(&mut self, sel: bool, now: u64) {
-        if !self.ism {
+        if self.ism {
+            self.catch_up(sel, now);
+        } else {
             self.iwm.before_select_change(sel, now);
         }
     }
@@ -72,7 +74,7 @@ impl Swim {
         if !self.ism {
             return self.iwm.read(reg, sel, now);
         }
-        self.catch_up(now);
+        self.catch_up(sel, now);
         match reg & 15 {
             8 | 9 if self.mode & ACTION == 0 => 0, // correction values: none needed
             r @ (8 | 9) => {
@@ -139,7 +141,7 @@ impl Swim {
             }
             return;
         }
-        self.catch_up(now);
+        self.catch_up(sel, now);
         match reg & 15 {
             0 => self.push(v as u16),
             1 => self.push(v as u16 | mfm::MARK),
@@ -213,13 +215,13 @@ impl Swim {
         now / REVOLUTION * n + now % REVOLUTION * n / REVOLUTION
     }
     /// Simulate the data path up to `now`.
-    fn catch_up(&mut self, now: u64) {
+    fn catch_up(&mut self, sel: bool, now: u64) {
         if self.mode & (ACTION | MOTOR) != ACTION | MOTOR {
             return;
         }
         let to = self.cell_at(now);
         let from = std::mem::replace(&mut self.cell, to);
-        let side = (self.mode & HDSEL != 0) as usize;
+        let side = self.sel(sel) as usize;
         let d = (self.mode & 4 != 0) as usize;
         if self.mode & WRITE != 0 {
             for c in from..to {

@@ -3,8 +3,7 @@
 use fridge_core::disk::{Disk, FileDisk};
 use fridge_core::floppy::Floppy;
 use fridge_core::folder::{self, FolderDisk};
-use fridge_core::plus::{CLOCK_HZ, FRAME, HEIGHT, LINES, WIDTH};
-use fridge_core::MacPlus;
+use fridge_core::{Machine, Model};
 use std::collections::VecDeque;
 use std::ffi::{c_char, CString};
 use std::os::unix::ffi::OsStrExt;
@@ -15,9 +14,11 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Sound buffered before playback starts, and the most that is kept.
-const AUDIO_START: usize = 3 * LINES as usize;
-const AUDIO_LIMIT: usize = 8 * LINES as usize;
-const TICK: Duration = Duration::from_nanos(FRAME * 1_000_000_000 / CLOCK_HZ);
+const AUDIO_START: usize = 3 * 370;
+const AUDIO_LIMIT: usize = 8 * 370;
+/// The largest picture of any Mac here.
+pub const MAX_WIDTH: usize = 640;
+pub const MAX_HEIGHT: usize = 480;
 
 /// Moves a file or folder to the Trash.
 pub type TrashFn = extern "C" fn(*const c_char) -> bool;
@@ -83,6 +84,8 @@ pub struct Status {
     pub drives: [DriveStatus; 2],
     pub paused: u8,
     pub halted: u8,
+    /// The Mac has switched itself off.
+    pub powered_off: u8,
 }
 
 #[derive(Default)]
@@ -92,10 +95,22 @@ struct Audio {
     last: i16,
 }
 
+/// A copy of the machine's picture.
+#[derive(Default)]
+struct Frame {
+    number: u64,
+    width: usize,
+    height: usize,
+    depth: usize,
+    row_bytes: usize,
+    pixels: Vec<u8>,
+    /// Red, green, blue and opacity of each pixel value.
+    palette: Vec<[u8; 4]>,
+}
+
 #[derive(Default)]
 struct Shared {
-    /// Number of the frame and its 1-bit picture.
-    frame: Mutex<(u64, Vec<u8>)>,
+    frame: Mutex<Frame>,
     audio: Mutex<Audio>,
     status: Mutex<Status>,
     messages: Mutex<VecDeque<String>>,
@@ -115,8 +130,8 @@ pub struct Session {
 impl Session {
     pub fn start(config: Config) -> Result<Self, String> {
         let rom = read(&config.rom)?;
-        rom_version(&rom)?;
-        let mut mac = MacPlus::new(rom, config.ram_kb * 1024)?;
+        let (model, _) = Model::of_rom(&rom)?;
+        let mut mac = model.build(rom, config.ram_kb * 1024)?;
         for (id, path, read_only) in &config.hard_disks {
             if *id > 6 {
                 return Err(format!("SCSI ID {id} is not 0 to 6"));
@@ -126,19 +141,18 @@ impl Session {
             } else {
                 Box::new(FileDisk::open(path, *read_only).map_err(|e| format!("{}: {e}", path.display()))?)
             };
-            mac.bus.scsi.attach(*id, disk);
+            mac.scsi().attach(*id, disk);
         }
-        for d in mac.bus.iwm.drives.iter_mut().take(config.floppy_drives.max(1)) {
+        for d in mac.drives().iter_mut().take(config.floppy_drives.max(1)) {
             d.connected = true;
         }
-        mac.bus.rtc.seconds = config.clock;
+        mac.rtc().seconds = config.clock;
         if let Some(p) = config.pram.as_ref().and_then(|p| std::fs::read(p).ok()).filter(|p| p.len() == 256) {
-            mac.bus.rtc.pram.copy_from_slice(&p);
+            mac.rtc().pram.copy_from_slice(&p);
         }
         let shared = Arc::new(Shared::default());
-        lock(&shared.frame).1 = vec![0; WIDTH / 8 * HEIGHT];
         let (commands, receiver) = channel();
-        let saved_pram = mac.bus.rtc.pram;
+        let saved_pram = mac.rtc().pram;
         let worker = Worker {
             mac,
             shared: shared.clone(),
@@ -175,17 +189,21 @@ impl Session {
     pub fn disk(&self, drive: usize) -> Option<PathBuf> {
         lock(&self.shared.disks).get(drive)?.clone()
     }
-    /// Expand the picture to one byte per pixel if it is newer than `seen`.
-    pub fn frame(&self, seen: u64, out: &mut [u8]) -> u64 {
+    /// Expand the picture to red, green, blue and opacity bytes if it is newer
+    /// than `seen`. Returns its number, width and height.
+    pub fn frame(&self, seen: u64, out: &mut [u8]) -> (u64, usize, usize) {
         let f = lock(&self.shared.frame);
-        if f.0 != seen {
-            for (px, byte) in out.chunks_exact_mut(8).zip(&f.1) {
-                for (i, p) in px.iter_mut().enumerate() {
-                    *p = if byte << i & 0x80 != 0 { 0 } else { 255 };
+        if f.number != seen {
+            let (out, _) = out.as_chunks_mut::<4>();
+            for (row, bytes) in out.chunks_exact_mut(f.width.max(1)).zip(f.pixels.chunks_exact(f.row_bytes.max(1))) {
+                for (px, byte) in row.chunks_mut(8 / f.depth).zip(bytes) {
+                    for (i, p) in px.iter_mut().enumerate() {
+                        *p = f.palette[(byte << (i * f.depth) >> (8 - f.depth)) as usize];
+                    }
                 }
             }
         }
-        f.0
+        (f.number, f.width, f.height)
     }
     /// Fill `out` with sound at 22254.5 Hz. Never waits for the emulator.
     pub fn audio(&self, out: &mut [i16]) {
@@ -217,7 +235,7 @@ impl Drop for Session {
 }
 
 struct Worker {
-    mac: MacPlus,
+    mac: Box<dyn Machine>,
     shared: Arc<Shared>,
     receiver: Receiver<Command>,
     /// The image file of the disk in each drive.
@@ -233,12 +251,14 @@ struct Worker {
 impl Worker {
     fn run(mut self) {
         be_interactive();
+        let clock_hz = self.mac.clock_hz();
+        let tick = Duration::from_nanos(self.mac.frame_clocks() * 1_000_000_000 / clock_hz);
         let mut deadline = Instant::now();
-        let mut measured = (Instant::now(), self.mac.bus.now, self.mac.cpu.instructions);
+        let mut measured = (Instant::now(), self.mac.now(), self.mac.instructions());
         let mut saved = Instant::now();
         while !self.quit {
             self.take_commands();
-            if self.paused {
+            if self.paused || self.mac.powered_off() {
                 std::thread::sleep(Duration::from_millis(10));
                 deadline = Instant::now();
             } else {
@@ -246,16 +266,16 @@ impl Worker {
                     Speed::Exact => {
                         self.mac.run_frame();
                         self.after_frame();
-                        deadline += TICK;
+                        deadline += tick;
                         let now = Instant::now();
                         if deadline > now {
                             std::thread::sleep(deadline - now);
-                        } else if now - deadline > 6 * TICK {
+                        } else if now - deadline > 6 * tick {
                             deadline = now; // the host was busy or asleep: do not race to catch up
                         }
                     }
                     Speed::Unlimited => {
-                        let until = Instant::now() + TICK;
+                        let until = Instant::now() + tick;
                         while Instant::now() < until {
                             self.mac.run_frame();
                             self.after_frame();
@@ -267,9 +287,9 @@ impl Worker {
             }
             let took = measured.0.elapsed().as_secs_f64();
             if took >= 0.5 {
-                let (time, count) = (self.mac.bus.now, self.mac.cpu.instructions);
+                let (time, count) = (self.mac.now(), self.mac.instructions());
                 let mut s = lock(&self.shared.status);
-                s.speed_percent = ((time - measured.1) as f64 / CLOCK_HZ as f64 / took * 100.0) as f32;
+                s.speed_percent = ((time - measured.1) as f64 / clock_hz as f64 / took * 100.0) as f32;
                 s.mips = ((count - measured.2) as f64 / took / 1e6) as f32;
                 measured = (Instant::now(), time, count);
             }
@@ -293,16 +313,16 @@ impl Worker {
                 Command::Key(code, down) => self.mac.key(code, down),
                 Command::ReleaseKeys => self.mac.release_input(),
                 Command::Mouse(x, y) => self.mac.move_mouse(x, y),
-                Command::Button(down) => self.mac.bus.mouse_button = down,
+                Command::Button(down) => self.mac.set_button(down),
                 Command::Reset => self.mac.reset(),
-                Command::Interrupt(down) => self.mac.bus.interrupt_switch = down,
+                Command::Interrupt(down) => self.mac.interrupt(down),
                 Command::Pause(p) => self.paused = p,
                 Command::Speed(s) => self.speed = s,
                 Command::Insert { drive, path, read_only } if drive < 2 => self.queue[drive].push_back((path, read_only)),
                 Command::Insert { .. } => {}
                 Command::Eject(d) if d < 2 => {
                     self.queue[d].clear();
-                    if let Some(disk) = self.mac.bus.iwm.drives[d].disk.take() {
+                    if let Some(disk) = self.mac.drives()[d].disk.take() {
                         self.ejected(d, disk);
                     }
                 }
@@ -319,7 +339,7 @@ impl Worker {
     }
 
     fn after_frame(&mut self) {
-        let sound = std::mem::take(&mut self.mac.bus.audio);
+        let sound = std::mem::take(self.mac.audio());
         if self.speed == Speed::Exact {
             let mut a = lock(&self.shared.audio);
             a.ring.extend(sound);
@@ -329,7 +349,7 @@ impl Worker {
             }
         }
         for d in 0..2 {
-            if let Some(disk) = self.mac.bus.iwm.drives[d].ejected.take() {
+            if let Some(disk) = self.mac.drives()[d].ejected.take() {
                 self.ejected(d, disk);
                 return; // the drive stays empty for a frame, so that the Mac notices
             }
@@ -338,7 +358,7 @@ impl Worker {
     }
     fn change_disks(&mut self) {
         for d in 0..2 {
-            let drive = &self.mac.bus.iwm.drives[d];
+            let drive = &self.mac.drives()[d];
             if drive.disk.is_some() || !drive.connected {
                 continue;
             }
@@ -349,7 +369,7 @@ impl Worker {
             }
             match open_floppy(&path, read_only) {
                 Ok(f) => {
-                    self.mac.bus.iwm.drives[d].disk = Some(f);
+                    self.mac.drives()[d].disk = Some(f);
                     self.floppies[d] = Some(path.clone());
                     lock(&self.shared.disks)[d] = Some(path);
                 }
@@ -374,20 +394,20 @@ impl Worker {
     /// Write changed disks and parameter RAM to the host.
     fn save(&mut self, always: bool) {
         for d in 0..2 {
-            let drive = &mut self.mac.bus.iwm.drives[d];
+            let drive = &mut self.mac.drives()[d];
             if drive.disk.as_ref().is_some_and(|f| f.modified) && (always || !drive.motor_on()) {
                 let mut disk = drive.disk.take().unwrap();
                 if let Some(path) = &self.floppies[d] {
                     self.save_floppy(path, &mut disk);
                 }
-                self.mac.bus.iwm.drives[d].disk = Some(disk);
+                self.mac.drives()[d].disk = Some(disk);
             }
         }
-        for t in self.mac.bus.scsi.targets.iter_mut().flatten() {
+        for t in self.mac.scsi().targets.iter_mut().flatten() {
             let messages = t.disk.sync(always);
             lock(&self.shared.messages).extend(messages);
         }
-        let pram = self.mac.bus.rtc.pram;
+        let pram = self.mac.rtc().pram;
         if let Some(path) = self.pram.as_ref().filter(|_| pram != self.saved_pram) {
             if let Err(e) = replace(path, &pram) {
                 self.say(format!("Could not save the Mac's settings: {e}"));
@@ -398,14 +418,19 @@ impl Worker {
 
     fn publish(&self) {
         let mut f = lock(&self.shared.frame);
-        if f.0 != self.mac.bus.frames {
-            f.0 = self.mac.bus.frames;
-            f.1.copy_from_slice(&self.mac.bus.screen);
+        if f.number != self.mac.frames() {
+            let p = self.mac.picture();
+            f.number = self.mac.frames();
+            (f.width, f.height, f.depth, f.row_bytes) = (p.width, p.height, p.depth, p.row_bytes);
+            f.pixels.clear();
+            f.pixels.extend_from_slice(p.pixels);
+            f.palette.clear();
+            f.palette.extend(p.palette.iter().map(|c| [c[0], c[1], c[2], 255]));
         }
     }
-    fn publish_status(&self) {
+    fn publish_status(&mut self) {
         let mut s = lock(&self.shared.status);
-        for (d, drive) in self.mac.bus.iwm.drives.iter().enumerate() {
+        for (d, drive) in self.mac.drives().iter().enumerate() {
             s.drives[d] = DriveStatus {
                 present: drive.disk.is_some() as u8,
                 motor: drive.motor_on() as u8,
@@ -413,9 +438,10 @@ impl Worker {
                 waiting: !self.queue[d].is_empty() as u8,
             };
         }
-        s.hd_activity = self.mac.bus.scsi.activity;
+        s.hd_activity = self.mac.scsi().activity;
         s.paused = self.paused as u8;
-        s.halted = self.mac.cpu.is_halted() as u8;
+        s.halted = self.mac.halted() as u8;
+        s.powered_off = self.mac.powered_off() as u8;
     }
     fn say(&self, m: String) {
         lock(&self.shared.messages).push_back(m);
@@ -469,25 +495,6 @@ fn replace(path: &Path, data: &[u8]) -> std::io::Result<()> {
     }
 }
 
-/// Which Mac Plus ROM this is, after checking its built-in checksum.
-pub fn rom_version(rom: &[u8]) -> Result<&'static str, String> {
-    if rom.len() != 0x20000 {
-        return Err(format!("This ROM is {} KB. A Mac Plus ROM is 128 KB.", rom.len() / 1024));
-    }
-    let sum = rom[4..].chunks_exact(2).fold(0u32, |s, w| s.wrapping_add(u16::from_be_bytes([w[0], w[1]]) as u32));
-    let stored = u32::from_be_bytes(rom[..4].try_into().unwrap());
-    let name = match stored {
-        0x4d1e_eee1 => "Mac Plus ROM version 1",
-        0x4d1e_eae1 => "Mac Plus ROM version 2",
-        0x4d1f_8172 => "Mac Plus ROM version 3",
-        _ => return Err("This is not a Mac Plus ROM.".into()),
-    };
-    if sum != stored {
-        return Err(format!("{name}, but the file is damaged."));
-    }
-    Ok(name)
-}
-
 /// Create an empty disk image. Fails if the file exists.
 pub fn create_image(path: &Path, bytes: u64) -> std::io::Result<()> {
     std::fs::File::create_new(path)?.set_len(bytes)
@@ -529,16 +536,7 @@ mod tests {
         std::fs::remove_dir_all(d).unwrap();
     }
 
-    #[test]
-    fn roms() {
-        assert!(rom_version(&[0; 0x20000]).unwrap_err().contains("not a Mac Plus"));
-        assert!(rom_version(&[0; 0x40000]).unwrap_err().contains("256 KB"));
-        let mut r = vec![0; 0x20000];
-        r[..4].copy_from_slice(&[0x4d, 0x1f, 0x81, 0x72]);
-        assert!(rom_version(&r).unwrap_err().contains("damaged"));
-    }
-
-    /// Needs a ROM and a System 6 floppy: FRIDGE_PLUS_ROM, FRIDGE_FLOPPY.
+    /// Needs a ROM and a System 6 floppy: FRIDGE_ROM, FRIDGE_FLOPPY.
     #[test]
     #[ignore]
     fn runs_at_the_right_speed() {
@@ -546,8 +544,8 @@ mod tests {
         let floppy = d.join("system.img");
         std::fs::write(&floppy, std::fs::read(std::env::var("FRIDGE_FLOPPY").unwrap()).unwrap()).unwrap();
         let s = Session::start(Config {
-            rom: std::env::var("FRIDGE_PLUS_ROM").unwrap().into(),
-            ram_kb: 1024,
+            rom: std::env::var("FRIDGE_ROM").unwrap().into(),
+            ram_kb: 4096,
             floppy_drives: 1,
             pram: Some(d.join("pram")),
             clock: 3_000_000_000,
@@ -579,9 +577,10 @@ mod tests {
         let st = s.status();
         println!("{st:?}");
         assert!(st.speed_percent > 500.0);
-        let mut px = vec![9; WIDTH * HEIGHT];
-        let n = s.frame(0, &mut px);
-        assert!(n > 1000 && px.iter().all(|p| *p == 0 || *p == 255));
+        let mut px = vec![9; MAX_WIDTH * MAX_HEIGHT * 4];
+        let (n, w, h) = s.frame(0, &mut px);
+        assert!(n > 1000 && [(512, 342), (640, 480)].contains(&(w, h)));
+        assert!(px[..w * h * 4].as_chunks::<4>().0.iter().all(|p| p[3] == 255) && px[w * h * 4..].iter().all(|p| *p == 9));
         assert_eq!(s.message(), None);
 
         s.send(Command::Eject(0));

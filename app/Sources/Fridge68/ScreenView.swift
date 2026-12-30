@@ -10,7 +10,7 @@ final class ScreenView: MTKView, MTKViewDelegate {
     private var queue: MTLCommandQueue?
     private var pipeline: MTLRenderPipelineState?
     private var texture: MTLTexture?
-    private var pixels = [UInt8](repeating: 255, count: Int(FRIDGE_WIDTH * FRIDGE_HEIGHT))
+    private var pixels = [UInt8](repeating: 255, count: Int(FRIDGE_MAX_WIDTH * FRIDGE_MAX_HEIGHT * 4))
     private var seen: UInt64 = 0
     private weak var seenSession: Session?
 
@@ -57,7 +57,7 @@ final class ScreenView: MTKView, MTKViewDelegate {
             float2 w = max(fwidth(p), 1e-5);
             float2 seam = floor(p + 0.5);
             float2 q = seam + clamp((p - seam) / w, -0.5, 0.5);
-            return float4(t.sample(s, q / n).rrr, 1);
+            return float4(t.sample(s, q / n).rgb, 1);
         }
         """
 
@@ -73,9 +73,6 @@ final class ScreenView: MTKView, MTKViewDelegate {
         } catch {
             NSLog("Fridge68: Metal: %@", String(describing: error))
         }
-        let t = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: .r8Unorm, width: Int(FRIDGE_WIDTH), height: Int(FRIDGE_HEIGHT), mipmapped: false)
-        texture = device.makeTexture(descriptor: t)
         queue = device.makeCommandQueue()
     }
 
@@ -84,22 +81,29 @@ final class ScreenView: MTKView, MTKViewDelegate {
         MainActor.assumeIsolated { render() } // MTKView draws on the main thread
     }
     private func render() {
-        guard let pipeline, let texture, let session = emulator.session else { return }
+        guard let pipeline, let session = emulator.session else { return }
         if session !== seenSession {
             seenSession = session
             seen = 0
+            texture = nil
         }
-        let new = fridge_frame(session.handle, seen, &pixels)
+        var (width, height): (UInt32, UInt32) = (0, 0)
+        let new = fridge_frame(session.handle, seen, &pixels, &width, &height)
         if new != seen {
             seen = new
-            texture.replace(
-                region: MTLRegionMake2D(0, 0, Int(FRIDGE_WIDTH), Int(FRIDGE_HEIGHT)), mipmapLevel: 0,
-                withBytes: pixels, bytesPerRow: Int(FRIDGE_WIDTH))
+            if texture?.width != Int(width) || texture?.height != Int(height) {
+                texture = device?.makeTexture(descriptor: .texture2DDescriptor(
+                    pixelFormat: .rgba8Unorm, width: Int(width), height: Int(height), mipmapped: false))
+            }
+            texture?.replace(
+                region: MTLRegionMake2D(0, 0, Int(width), Int(height)), mipmapLevel: 0,
+                withBytes: pixels, bytesPerRow: Int(width) * 4)
         }
+        guard let texture else { return }
         guard let pass = currentRenderPassDescriptor, let drawable = currentDrawable,
             let buffer = queue?.makeCommandBuffer(), let encoder = buffer.makeRenderCommandEncoder(descriptor: pass)
         else { return }
-        let (w, h) = (Double(FRIDGE_WIDTH), Double(FRIDGE_HEIGHT))
+        let (w, h) = (Double(texture.width), Double(texture.height))
         var scale = min(drawableSize.width / w, drawableSize.height / h)
         if emulator.configuration.scaling == .whole && scale >= 1 { scale = scale.rounded(.down) }
         var size = SIMD2<Float>(
@@ -160,7 +164,7 @@ final class ScreenView: MTKView, MTKViewDelegate {
             switch Int(e.keyCode) {
             case kVK_Shift, kVK_RightShift: down = flags.contains(.shift)
             case kVK_Option, kVK_RightOption: down = flags.contains(.option)
-            case kVK_CapsLock: down = flags.contains(.capsLock) // the Plus key locks down
+            case kVK_CapsLock: down = flags.contains(.capsLock) // the Mac's key locks down
             case kVK_Command, kVK_RightCommand: down = flags.contains(.command) && captured
             default: return false
             }

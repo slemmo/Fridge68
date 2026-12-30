@@ -11,6 +11,11 @@ const MS: u64 = 7834;
 /// ROM's recalibration waits 12 ms per step, halved to 6 ms for double-sided
 /// drives, and then fails with cantStepErr if the step is not finished.
 const STEP_TIME: u64 = 5 * MS;
+/// A SuperDrive takes the next step command soon after the last one: the SE/30
+/// ROM gives up after about 1 ms. It reports the end of the movement with its
+/// ready line instead. Both times are estimates.
+const SUPERDRIVE_STEP_TIME: u64 = MS / 2;
+const SUPERDRIVE_SETTLE: u64 = 8 * MS;
 const SPIN_UP: u64 = 400 * MS;
 
 #[derive(Debug, Default)]
@@ -27,6 +32,9 @@ pub struct Drive {
     motor: bool,
     ready_at: u64,
     step_done_at: u64,
+    /// The disk has left the drive since the guest last asked. While a disk is
+    /// in place the ROM takes this for a request to eject it.
+    switched: bool,
     /// The guest ejected the disk; the host should collect it.
     pub ejected: Option<Floppy>,
 }
@@ -60,9 +68,13 @@ impl Drive {
             0b0011 => self.disk.as_ref().is_some_and(|d| !d.write_protected),
             0b0100 => !self.motor,
             0b0101 => self.track != 0,
+            0b0110 if self.superdrive => self.switched,
             0b1010 => self.superdrive,
             // Two pulses of 2 ms per revolution.
             0b0111 if self.mfm => self.spinning() && now % (100 * MS) < 2 * MS,
+            // The read data lines of the two heads; in MFM mode they carry the
+            // index pulse, which the ROM waits for before formatting a track.
+            0b1000 | 0b1001 if self.mfm => self.spinning() && now % (200 * MS) < 2 * MS,
             // High-density disk in place, active low.
             0b1111 => !(self.superdrive && self.disk.as_ref().is_some_and(|d| d.mfm_sectors() == 18)),
             0b0111 => {
@@ -85,7 +97,10 @@ impl Drive {
             0b1000 => self.outward = true,
             0b0010 => {
                 self.track = if self.outward { self.track.saturating_sub(1) } else { (self.track + 1).min(79) };
-                self.step_done_at = now + STEP_TIME;
+                self.step_done_at = now + if self.superdrive { SUPERDRIVE_STEP_TIME } else { STEP_TIME };
+                if self.superdrive {
+                    self.ready_at = self.ready_at.max(now + SUPERDRIVE_SETTLE);
+                }
             }
             0b0100 => {
                 if !self.motor {
@@ -96,8 +111,10 @@ impl Drive {
             0b1100 => self.motor = false,
             0b0011 => self.mfm = self.superdrive,
             0b1011 => self.mfm = false,
+            0b1001 => self.switched = false,
             0b1110 => {
                 if let Some(mut d) = self.disk.take() {
+                    self.switched = true;
                     d.flush();
                     self.ejected = Some(d);
                 }

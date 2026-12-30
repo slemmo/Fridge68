@@ -84,7 +84,7 @@ struct SettingsView: View {
         case .configurations: ConfigurationsPage(emulator: emulator)
         case .machine: MachinePage(emulator: emulator)
         case .cpu: SpeedPage(c: $emulator.configuration)
-        case .memory: MemoryPage(c: $emulator.configuration)
+        case .memory: MemoryPage(emulator: emulator)
         case .floppies: FloppyPage(emulator: emulator)
         case .hardDisks: HardDiskPage(emulator: emulator)
         case .display: DisplayPage(c: $emulator.configuration)
@@ -155,24 +155,18 @@ private struct FileRow: View {
     }
 }
 
-/// Says which ROM a file is. Reads it in the background, because macOS can hold
-/// up the first access to a drive until the user allows it.
-private struct ROMStatus: View {
-    let path: String
-    @State private var rom: (ok: Bool, message: String)?
+/// Chooses the ROM and says which one it is.
+private struct ROMRows: View {
+    @ObservedObject var emulator: Emulator
 
     var body: some View {
+        FileRow(title: "ROM", path: emulator.configuration.rom) { emulator.configuration.rom = $0.path }
+        let rom = emulator.rom
         Label(
             rom?.message ?? "Checking the ROM…",
-            systemImage: rom.map { $0.ok ? "checkmark.circle" : "exclamationmark.triangle" } ?? "clock"
+            systemImage: rom.map { $0.model != nil ? "checkmark.circle" : "exclamationmark.triangle" } ?? "clock"
         )
-        .foregroundStyle(rom.map { $0.ok ? Color.green : .orange } ?? .secondary)
-        .task(id: path) {
-            rom = nil
-            let path = path
-            let result = await Task.detached { Emulator.checkROM(path) }.value
-            if !Task.isCancelled { rom = result }
-        }
+        .foregroundStyle(rom.map { $0.model != nil ? Color.green : .orange } ?? .secondary)
     }
 }
 
@@ -204,7 +198,7 @@ private struct AboutPage: View {
         Page {
             Text("Fridge68").font(.largeTitle.bold())
             Text("A 68k Macintosh emulator, written from scratch.")
-            Note("This version emulates the Macintosh Plus. You need your own ROM and system disks.")
+            Note("This version emulates the Macintosh Plus, SE/30 and IIci. You need your own ROM and system disks.")
             Link("github.com/slemmo/Fridge68", destination: URL(string: "https://github.com/slemmo/Fridge68")!)
         }
     }
@@ -216,12 +210,18 @@ private struct MachinePage: View {
     var body: some View {
         Page {
             Section {
-                LabeledContent("Model", value: "Macintosh Plus")
-                Note("More models are planned, from the SE/30 to the Quadra 840AV.")
+                Picker("Model", selection: Binding(
+                    get: { emulator.configuration.mac }, set: { emulator.choose($0) })) {
+                    ForEach(MacModel.allCases) { Text($0.name).tag($0) }
+                }
+                LabeledContent("Processor", value: emulator.configuration.mac.processor)
+                LabeledContent("Screen", value: emulator.configuration.mac.display)
+                Note(
+                    "Choosing a model picks its ROM too, if it is in the same folder as a ROM you used before. "
+                        + "More models are planned, up to the Quadra 840AV.")
             }
             Section {
-                FileRow(title: "ROM", path: emulator.configuration.rom) { emulator.configuration.rom = $0.path }
-                ROMStatus(path: emulator.configuration.rom)
+                ROMRows(emulator: emulator)
                 FileRow(
                     title: "Startup floppy", path: emulator.configuration.floppies[0].path,
                     choose: { emulator.configuration.floppies[0].path = $0.path },
@@ -280,7 +280,7 @@ private struct SpeedPage: View {
     @Binding var c: Configuration
     var body: some View {
         Page {
-            LabeledContent("Processor", value: "68000 at 7.83 MHz")
+            LabeledContent("Processor", value: c.mac.processor)
             Picker("Speed", selection: $c.speed) {
                 Text("Exact speed of the original Mac").tag(MachineSpeed.exact)
                 Text("Unlimited").tag(MachineSpeed.unlimited)
@@ -294,20 +294,20 @@ private struct SpeedPage: View {
 }
 
 private struct MemoryPage: View {
-    @Binding var c: Configuration
+    @ObservedObject var emulator: Emulator
     var body: some View {
         Page {
             Section {
-                FileRow(title: "ROM", path: c.rom) { c.rom = $0.path }
-                ROMStatus(path: c.rom)
+                ROMRows(emulator: emulator)
             }
             Section {
-                Picker("Memory", selection: $c.ramKB) {
-                    ForEach(Configuration.ramSizes, id: \.self) { kb in
+                Picker("Memory", selection: $emulator.configuration.ramKB) {
+                    ForEach(emulator.configuration.mac.ramSizes, id: \.self) { kb in
                         Text(kb % 1024 == 0 ? "\(kb / 1024) MB" : "2.5 MB").tag(kb)
                     }
                 }
                 Note("With more memory the Mac takes longer to start, because it tests all of it first.")
+                if emulator.configuration.ramKB > 8192 { Note("System 6 uses 8 MB at most.") }
             }
         }
     }
@@ -334,10 +334,18 @@ private struct FloppyPage: View {
             }
             Section("New floppy") {
                 HStack {
+                    if emulator.configuration.mac.superDrive {
+                        Button("Create 1.44 MB disk…") {
+                            _ = Panels.create("Untitled.img", bytes: 1_474_560, emulator: emulator)
+                        }
+                    }
                     Button("Create 800K disk…") { _ = Panels.create("Untitled.img", bytes: 819_200, emulator: emulator) }
                     Button("Create 400K disk…") { _ = Panels.create("Untitled.img", bytes: 409_600, emulator: emulator) }
                 }
-                Note("The Mac offers to initialize a new disk when you insert it. Works with 400K and 800K images.")
+                Note("The Mac offers to initialize a new disk when you insert it.")
+                Note(
+                    emulator.configuration.mac.superDrive
+                        ? "Works with 400K, 800K and 1.44 MB images." : "Works with 400K and 800K images.")
             }
         }
     }
@@ -437,7 +445,9 @@ private struct DisplayPage: View {
                 Text("Fill the window").tag(Scaling.fit)
             }
             .pickerStyle(.radioGroup)
-            Note("Whole pixels keeps every Mac pixel the same size. The Mac's screen is 512 by 342 pixels.")
+            LabeledContent("Screen", value: c.mac.display)
+            Note("Whole pixels keeps every Mac pixel the same size.")
+            if c.mac == .iici { Note("Choose the number of colours in the Mac's own Control Panel, under Monitors.") }
         }
     }
 }

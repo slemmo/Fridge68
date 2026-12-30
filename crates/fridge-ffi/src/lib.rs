@@ -6,8 +6,8 @@
 
 pub mod session;
 
-use fridge_core::plus::{HEIGHT, WIDTH};
-use session::{Command, Config, Session, Speed, Status};
+use fridge_core::Model;
+use session::{Command, Config, Session, Speed, Status, MAX_HEIGHT, MAX_WIDTH};
 use std::ffi::{c_char, CStr, OsStr};
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
@@ -116,8 +116,16 @@ pub unsafe extern "C" fn fridge_eject(s: *mut Session, drive: u32) {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn fridge_frame(s: *mut Session, seen: u64, pixels: *mut u8) -> u64 {
-    (*s).frame(seen, std::slice::from_raw_parts_mut(pixels, WIDTH * HEIGHT))
+pub unsafe extern "C" fn fridge_frame(
+    s: *mut Session,
+    seen: u64,
+    pixels: *mut u8,
+    width: *mut u32,
+    height: *mut u32,
+) -> u64 {
+    let (n, w, h) = (*s).frame(seen, std::slice::from_raw_parts_mut(pixels, MAX_WIDTH * MAX_HEIGHT * 4));
+    (*width, *height) = (w as u32, h as u32);
+    n
 }
 #[no_mangle]
 pub unsafe extern "C" fn fridge_audio(s: *mut Session, samples: *mut i16, count: usize) {
@@ -138,11 +146,17 @@ pub unsafe extern "C" fn fridge_message(s: *mut Session, text: *mut c_char, size
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn fridge_check_rom(p: *const c_char, text: *mut c_char, size: usize) -> bool {
+pub unsafe extern "C" fn fridge_check_rom(p: *const c_char, text: *mut c_char, size: usize) -> u32 {
     let r = std::fs::read(path(p)).map_err(|e| e.to_string());
-    let r = r.and_then(|rom| session::rom_version(&rom).map(str::to_string));
-    put(r.as_ref().unwrap_or_else(|e| e), text, size);
-    r.is_ok()
+    let r = r.and_then(|rom| Model::of_rom(&rom));
+    put(r.as_ref().map_or_else(|e| e.as_str(), |r| r.1), text, size);
+    r.map_or(0, |r| r.0 as u32)
+}
+#[no_mangle]
+pub unsafe extern "C" fn fridge_ram_sizes(model: u32, count: *mut usize) -> *const u32 {
+    let sizes = [Model::Plus, Model::Se30, Model::Iici].iter().find(|m| **m as u32 == model).map_or(&[][..], |m| m.ram_sizes());
+    *count = sizes.len();
+    sizes.as_ptr()
 }
 #[no_mangle]
 pub unsafe extern "C" fn fridge_create_image(p: *const c_char, bytes: u64, error: *mut c_char, size: usize) -> bool {

@@ -1,17 +1,28 @@
 //! Fridge68 hardware core. No UI and no host I/O beyond disk image files.
 
+pub mod adb;
+pub mod asc;
 pub mod disk;
 pub mod floppy;
 pub mod folder;
 pub mod gcr;
+pub mod iici;
+pub mod io;
 pub mod iwm;
 pub mod keyboard;
+pub mod machine;
 pub mod mfm;
+pub mod model;
 pub mod plus;
 pub mod rtc;
 pub mod scc;
 pub mod scsi;
+pub mod se30;
 pub mod swim;
 pub mod via;
 
+pub use iici::MacIici;
+pub use machine::Machine;
+pub use model::Model;
 pub use plus::MacPlus;
+pub use se30::MacSe30;
