@@ -16,3 +16,13 @@ jobs:
       - run: rustc --version && cargo build --release --all-targets
       - run: scripts/get-vectors.sh
       - run: cargo test --release
+  app:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: scripts/make-app.sh
+      - run: ditto -c -k --keepParent build/Fridge68.app Fridge68.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Fridge68
+          path: Fridge68.zip

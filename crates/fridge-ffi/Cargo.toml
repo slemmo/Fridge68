@@ -1,0 +1,12 @@
+[package]
+name = "fridge-ffi"
+description = "Runs a Fridge68 machine on its own thread, behind a C interface for the app"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+fridge-core = { path = "../fridge-core" }

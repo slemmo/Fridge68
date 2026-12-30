@@ -20,3 +20,10 @@ dependencies = [
 [[package]]
 name = "fridge-cpu"
 version = "0.1.0"
+
+[[package]]
+name = "fridge-ffi"
+version = "0.1.0"
+dependencies = [
+ "fridge-core",
+]

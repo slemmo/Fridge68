@@ -1,0 +1,37 @@
+// Checks that fridge.h matches the Rust side. Built by scripts/c-interface-test.sh.
+#include "fridge.h"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+int main(int argc, char **argv) {
+    assert(argc == 3);
+    char text[200];
+    assert(fridge_check_rom(argv[1], text, sizeof text));
+    puts(text);
+    assert(!fridge_check_rom("/nonexistent", text, 10) && strlen(text) == 9);
+
+    FridgeHardDisk hd = {argv[2], 3, true};
+    FridgeConfig c = {argv[1], 1024, 2, &hd, 1, NULL, 3000000000u};
+    FridgeConfig bad = c;
+    bad.ram_kb = 3000;
+    assert(!fridge_start(&bad, text, sizeof text));
+    puts(text);
+    FridgeSession *s = fridge_start(&c, text, sizeof text);
+    assert(s);
+    fridge_speed(s, FridgeSpeedUnlimited);
+    fridge_insert(s, 1, "/nonexistent", false);
+    sleep(2);
+    static uint8_t px[FRIDGE_WIDTH * FRIDGE_HEIGHT];
+    uint64_t n = fridge_frame(s, 0, px);
+    FridgeStatus st = fridge_status(s);
+    printf("frame %llu, %.0f%%, %.1f MIPS, disk commands %llu\n", (unsigned long long)n, st.speed_percent, st.mips,
+           (unsigned long long)st.hd_activity);
+    assert(n > 200 && st.speed_percent > 200 && st.hd_activity > 0 && !st.halted && !st.paused);
+    assert(fridge_message(s, text, sizeof text));
+    puts(text);
+    assert(!fridge_message(s, text, sizeof text));
+    fridge_stop(s);
+    return 0;
+}

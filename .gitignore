@@ -13,3 +13,5 @@
 *.iso
 /roms
 /disks
+/build
+/app/.build

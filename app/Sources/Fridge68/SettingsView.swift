@@ -1,0 +1,443 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// The settings window: pages on the left, buttons along the bottom.
+struct SettingsView: View {
+    enum Page: String, Identifiable {
+        case about = "About"
+        case configurations = "Configurations"
+        case machine = "Quickstart"
+        case cpu = "CPU and speed"
+        case memory = "ROM and memory"
+        case floppies = "Floppy drives"
+        case hardDisks = "Hard drives"
+        case display = "Display"
+        case sound = "Sound"
+        case input = "Keyboard and mouse"
+
+        var id: String { rawValue }
+        var icon: String {
+            switch self {
+            case .about: "info.circle"
+            case .configurations: "tray.full"
+            case .machine: "desktopcomputer"
+            case .cpu: "cpu"
+            case .memory: "memorychip"
+            case .floppies: "opticaldiscdrive"
+            case .hardDisks: "internaldrive"
+            case .display: "display"
+            case .sound: "speaker.wave.2"
+            case .input: "keyboard"
+            }
+        }
+    }
+    private static let groups: [(String, [Page])] = [
+        ("Settings", [.about, .machine, .configurations]),
+        ("Hardware", [.cpu, .memory, .floppies, .hardDisks]),
+        ("Host", [.display, .sound, .input]),
+    ]
+
+    @ObservedObject var emulator: Emulator
+    let start: () -> Void
+    let resume: () -> Void
+    @State private var page: Page? = .machine
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                List(selection: $page) {
+                    ForEach(Self.groups, id: \.0) { name, pages in
+                        Section(name) {
+                            ForEach(pages) { p in
+                                Label(p.rawValue, systemImage: p.icon).tag(p)
+                            }
+                        }
+                    }
+                }
+                .listStyle(.sidebar)
+                .frame(width: 210)
+                Divider()
+                VStack(alignment: .leading, spacing: 0) {
+                    Text((page ?? .machine).rawValue)
+                        .font(.title2.bold())
+                        .padding([.horizontal, .top], 20)
+                    content
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                }
+            }
+            Divider()
+            buttons.padding(12)
+        }
+        .frame(minWidth: 760, minHeight: 500)
+        .alert(
+            "Fridge68", isPresented: Binding(get: { emulator.error != nil }, set: { if !$0 { emulator.error = nil } })
+        ) {
+            Button("OK") {}
+        } message: {
+            Text(emulator.error ?? "")
+        }
+    }
+
+    @ViewBuilder private var content: some View {
+        switch page ?? .machine {
+        case .about: AboutPage()
+        case .configurations: ConfigurationsPage(emulator: emulator)
+        case .machine: MachinePage(emulator: emulator)
+        case .cpu: SpeedPage(c: $emulator.configuration)
+        case .memory: MemoryPage(c: $emulator.configuration)
+        case .floppies: FloppyPage(emulator: emulator)
+        case .hardDisks: HardDiskPage(emulator: emulator)
+        case .display: DisplayPage(c: $emulator.configuration)
+        case .sound: SoundPage(c: $emulator.configuration)
+        case .input: InputPage(c: $emulator.configuration)
+        }
+    }
+
+    private var buttons: some View {
+        HStack {
+            Button("Quit") { NSApp.terminate(nil) }
+            if emulator.session != nil {
+                Button("Reset") {
+                    emulator.reset()
+                    resume()
+                }
+                if emulator.needsRestart {
+                    Text("Hardware changes need a restart.").foregroundStyle(.secondary)
+                }
+            }
+            Spacer()
+            Text(emulator.configuration.name).foregroundStyle(.secondary)
+            if emulator.session == nil {
+                Button("Start", action: start).keyboardShortcut(.defaultAction)
+            } else {
+                Button("Restart", action: start)
+                Button("Resume", action: resume).keyboardShortcut(.defaultAction)
+            }
+        }
+    }
+}
+
+// MARK: Shared parts
+
+private struct Page<Content: View>: View {
+    @ViewBuilder let content: Content
+    var body: some View {
+        Form { content }.formStyle(.grouped)
+    }
+}
+
+private struct Note: View {
+    let text: String
+    init(_ text: String) { self.text = text }
+    var body: some View {
+        Text(text).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// Shows a file and lets the user choose another.
+private struct FileRow: View {
+    let title: String
+    let path: String
+    let choose: (URL) -> Void
+    var clear: (() -> Void)?
+
+    var body: some View {
+        HStack {
+            Text(title)
+            Spacer()
+            Text(path.isEmpty ? "None" : (path as NSString).lastPathComponent)
+                .foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).help(path)
+            Button("Choose…") {
+                if let url = Panels.open(path: path) { choose(url) }
+            }
+            if let clear, !path.isEmpty { Button("Remove", action: clear) }
+        }
+    }
+}
+
+@MainActor
+enum Panels {
+    static func open(path: String = "") -> URL? {
+        let p = NSOpenPanel()
+        p.canChooseDirectories = false
+        if !path.isEmpty { p.directoryURL = URL(fileURLWithPath: path).deletingLastPathComponent() }
+        return p.runModal() == .OK ? p.url : nil
+    }
+    /// Ask where a new image goes and create it.
+    static func create(_ name: String, bytes: UInt64, emulator: Emulator) -> URL? {
+        let p = NSSavePanel()
+        p.nameFieldStringValue = name
+        if let type = UTType(filenameExtension: "img") { p.allowedContentTypes = [type] }
+        p.allowsOtherFileTypes = true
+        guard p.runModal() == .OK, let url = p.url, emulator.createImage(url, bytes: bytes) else { return nil }
+        return url
+    }
+}
+
+// MARK: Pages
+
+private struct AboutPage: View {
+    var body: some View {
+        Page {
+            Text("Fridge68").font(.largeTitle.bold())
+            Text("A 68k Macintosh emulator, written from scratch.")
+            Note("This version emulates the Macintosh Plus. You need your own ROM and system disks.")
+            Link("github.com/slemmo/Fridge68", destination: URL(string: "https://github.com/slemmo/Fridge68")!)
+        }
+    }
+}
+
+private struct MachinePage: View {
+    @ObservedObject var emulator: Emulator
+    private var rom: (ok: Bool, message: String) { Emulator.checkROM(emulator.configuration.rom) }
+
+    var body: some View {
+        Page {
+            Section {
+                LabeledContent("Model", value: "Macintosh Plus")
+                Note("More models are planned, from the SE/30 to the Quadra 840AV.")
+            }
+            Section {
+                FileRow(title: "ROM", path: emulator.configuration.rom) { emulator.configuration.rom = $0.path }
+                Label(rom.message, systemImage: rom.ok ? "checkmark.circle" : "exclamationmark.triangle")
+                    .foregroundStyle(rom.ok ? .green : .orange)
+                FileRow(
+                    title: "Startup floppy", path: emulator.configuration.floppies[0].path,
+                    choose: { emulator.configuration.floppies[0].path = $0.path },
+                    clear: { emulator.configuration.floppies[0].path = "" })
+            }
+        }
+    }
+}
+
+private struct ConfigurationsPage: View {
+    @ObservedObject var emulator: Emulator
+    @State private var names = ConfigurationStore.names()
+    @State private var selected: String?
+
+    var body: some View {
+        VStack(alignment: .leading) {
+            List(names, id: \.self, selection: $selected) { Text($0) }
+                .overlay { if names.isEmpty { Text("No saved configurations").foregroundStyle(.secondary) } }
+            HStack {
+                TextField("Name", text: $emulator.configuration.name)
+                Button("Save", action: save)
+                    .disabled(emulator.configuration.name.trimmingCharacters(in: .whitespaces).isEmpty)
+                Button("Load") { attempt { emulator.configuration = try ConfigurationStore.load(selected ?? "") } }
+                    .disabled(selected == nil)
+                Button("Delete") {
+                    attempt { try ConfigurationStore.delete(selected ?? "") }
+                    selected = nil
+                }
+                .disabled(selected == nil)
+            }
+            Note("Delete moves the configuration to the Trash. Disk images are never deleted.")
+        }
+        .padding(20)
+        .onChange(of: selected) { if let name = $0 { emulator.configuration.name = name } }
+    }
+    private func save() {
+        attempt {
+            let name = emulator.configuration.name
+            let existing = names.contains(name) ? try? ConfigurationStore.load(name) : nil
+            // A new name is a new Mac, with parameter RAM of its own.
+            if let existing {
+                emulator.configuration.id = existing.id
+            } else if names.contains(where: { (try? ConfigurationStore.load($0))?.id == emulator.configuration.id }) {
+                emulator.configuration.id = UUID()
+            }
+            try ConfigurationStore.save(emulator.configuration)
+        }
+    }
+    private func attempt(_ action: () throws -> Void) {
+        do { try action() } catch { emulator.error = error.localizedDescription }
+        names = ConfigurationStore.names()
+    }
+}
+
+private struct SpeedPage: View {
+    @Binding var c: Configuration
+    var body: some View {
+        Page {
+            LabeledContent("Processor", value: "68000 at 7.83 MHz")
+            Picker("Speed", selection: $c.speed) {
+                Text("Exact speed of the original Mac").tag(MachineSpeed.exact)
+                Text("Unlimited").tag(MachineSpeed.unlimited)
+            }
+            .pickerStyle(.radioGroup)
+            Note(
+                "Unlimited runs the whole Mac as fast as possible, so its clock runs fast too and there is no sound. "
+                    + "It is useful for long installs. A mode that speeds up only the processor will come later.")
+        }
+    }
+}
+
+private struct MemoryPage: View {
+    @Binding var c: Configuration
+    var body: some View {
+        let rom = Emulator.checkROM(c.rom)
+        Page {
+            Section {
+                FileRow(title: "ROM", path: c.rom) { c.rom = $0.path }
+                Label(rom.message, systemImage: rom.ok ? "checkmark.circle" : "exclamationmark.triangle")
+                    .foregroundStyle(rom.ok ? .green : .orange)
+            }
+            Section {
+                Picker("Memory", selection: $c.ramKB) {
+                    ForEach(Configuration.ramSizes, id: \.self) { kb in
+                        Text(kb % 1024 == 0 ? "\(kb / 1024) MB" : "2.5 MB").tag(kb)
+                    }
+                }
+                Note("With more memory the Mac takes longer to start, because it tests all of it first.")
+            }
+        }
+    }
+}
+
+private struct FloppyPage: View {
+    @ObservedObject var emulator: Emulator
+
+    var body: some View {
+        Page {
+            Picker("Drives", selection: $emulator.configuration.floppyDrives) {
+                Text("Internal").tag(1)
+                Text("Internal and external").tag(2)
+            }
+            ForEach(0..<emulator.configuration.floppyDrives, id: \.self) { i in
+                Section(i == 0 ? "Internal drive" : "External drive") {
+                    FileRow(
+                        title: "Disk at startup", path: emulator.configuration.floppies[i].path,
+                        choose: { emulator.configuration.floppies[i].path = $0.path },
+                        clear: { emulator.configuration.floppies[i].path = "" })
+                    Toggle("Write protected", isOn: $emulator.configuration.floppies[i].readOnly)
+                    if emulator.session != nil && i < (emulator.running?.floppyDrives ?? 0) { now(i) }
+                }
+            }
+            Section("New floppy") {
+                HStack {
+                    Button("Create 800K disk…") { _ = Panels.create("Untitled.img", bytes: 819_200, emulator: emulator) }
+                    Button("Create 400K disk…") { _ = Panels.create("Untitled.img", bytes: 409_600, emulator: emulator) }
+                }
+                Note("The Mac offers to initialize a new disk when you insert it. Works with 400K and 800K images.")
+            }
+        }
+    }
+    private func now(_ i: Int) -> some View {
+        HStack {
+            Text("In the drive now")
+            Spacer()
+            Text(emulator.disks[i].map { ($0 as NSString).lastPathComponent } ?? "Empty").foregroundStyle(.secondary)
+            Button("Insert…") {
+                if let url = Panels.open() { emulator.insert(url, drive: i) }
+            }
+            Button("Force eject") { emulator.eject(i) }.disabled(emulator.disks[i] == nil)
+        }
+    }
+}
+
+private struct HardDiskPage: View {
+    @ObservedObject var emulator: Emulator
+    @State private var megabytes = 40
+
+    var body: some View {
+        Page {
+            Section {
+                if emulator.configuration.hardDisks.isEmpty { Text("No hard disks").foregroundStyle(.secondary) }
+                ForEach(emulator.configuration.hardDisks) { row($0) }
+            }
+            Section("Add") {
+                Button("Add an existing image…") {
+                    if let url = Panels.open() { add(url) }
+                }
+                HStack {
+                    Picker("New disk", selection: $megabytes) {
+                        ForEach([20, 40, 80, 160, 500], id: \.self) { Text("\($0) MB").tag($0) }
+                    }
+                    Button("Create…") {
+                        let bytes = UInt64(megabytes) << 20
+                        if let url = Panels.create("Macintosh HD.img", bytes: bytes, emulator: emulator) { add(url) }
+                    }
+                }
+                Note("Initialize a new disk with Apple HD SC Setup, which is on the System 6 disk Utilities 1.")
+            }
+            .disabled(emulator.configuration.freeSCSIID == nil)
+        }
+    }
+    private func add(_ url: URL) {
+        guard let id = emulator.configuration.freeSCSIID else { return }
+        if emulator.configuration.hardDisks.contains(where: { $0.path == url.path }) {
+            emulator.error = "\(url.lastPathComponent) is already in the list."
+            return
+        }
+        emulator.configuration.hardDisks.append(HardDisk(scsiID: id, path: url.path))
+        emulator.configuration.hardDisks.sort { $0.scsiID < $1.scsiID }
+    }
+    private func row(_ disk: HardDisk) -> some View {
+        HStack {
+            Image(systemName: "internaldrive")
+            Text((disk.path as NSString).lastPathComponent).lineLimit(1).truncationMode(.middle).help(disk.path)
+            Spacer()
+            Toggle("Read only", isOn: Binding(
+                get: { disk.readOnly }, set: { on in change(disk) { $0.readOnly = on } }))
+                .toggleStyle(.checkbox)
+            Picker("SCSI ID", selection: Binding(
+                get: { disk.scsiID }, set: { id in change(disk) { $0.scsiID = id } })) {
+                ForEach(0..<7, id: \.self) { id in
+                    if id == disk.scsiID || !emulator.configuration.hardDisks.contains(where: { $0.scsiID == id }) {
+                        Text("\(id)").tag(id)
+                    }
+                }
+            }
+            .fixedSize()
+            Button("Remove") { emulator.configuration.hardDisks.removeAll { $0.id == disk.id } }
+        }
+    }
+    private func change(_ disk: HardDisk, _ edit: (inout HardDisk) -> Void) {
+        guard let i = emulator.configuration.hardDisks.firstIndex(where: { $0.id == disk.id }) else { return }
+        edit(&emulator.configuration.hardDisks[i])
+        emulator.configuration.hardDisks.sort { $0.scsiID < $1.scsiID }
+    }
+}
+
+private struct DisplayPage: View {
+    @Binding var c: Configuration
+    var body: some View {
+        Page {
+            Picker("Scaling", selection: $c.scaling) {
+                Text("Whole pixels").tag(Scaling.whole)
+                Text("Fill the window").tag(Scaling.fit)
+            }
+            .pickerStyle(.radioGroup)
+            Note("Whole pixels keeps every Mac pixel the same size. The Mac's screen is 512 by 342 pixels.")
+        }
+    }
+}
+
+private struct SoundPage: View {
+    @Binding var c: Configuration
+    var body: some View {
+        Page {
+            Slider(value: $c.volume, in: 0...1) { Text("Volume") }
+            Note("This comes on top of the volume in the Mac's own Control Panel.")
+        }
+    }
+}
+
+private struct InputPage: View {
+    @Binding var c: Configuration
+    var body: some View {
+        Page {
+            Slider(value: $c.mouseSpeed, in: 0.25...4) {
+                Text("Mouse speed")
+            } minimumValueLabel: {
+                Text("Slow")
+            } maximumValueLabel: {
+                Text("Fast")
+            }
+            LabeledContent("Capture the mouse", value: "Click in the Mac's screen")
+            LabeledContent("Release the mouse", value: "Control-Option")
+            LabeledContent("Open settings", value: "F12")
+            Note("While the mouse is captured, every key goes to the Mac, including Command shortcuts.")
+        }
+    }
+}

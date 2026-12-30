@@ -1,0 +1,106 @@
+import Foundation
+
+struct HardDisk: Codable, Equatable, Identifiable {
+    var scsiID: Int
+    var path: String
+    var readOnly = false
+    var id: Int { scsiID }
+}
+
+struct Floppy: Codable, Equatable {
+    var path = ""
+    var readOnly = false
+}
+
+enum MachineSpeed: Int, Codable {
+    case exact = 0
+    case unlimited = 1
+}
+
+enum Scaling: String, Codable, CaseIterable {
+    case whole
+    case fit
+}
+
+/// Everything about one emulated Mac. Saved as JSON.
+struct Configuration: Codable, Equatable {
+    /// Names the file with the Mac's parameter RAM.
+    var id = UUID()
+    var name = "Macintosh Plus"
+    var rom = ""
+    var ramKB = 4096
+    var floppyDrives = 1
+    var floppies = [Floppy(), Floppy()]
+    var hardDisks: [HardDisk] = []
+    var speed = MachineSpeed.exact
+    var scaling = Scaling.whole
+    var volume = 0.7
+    var mouseSpeed = 1.0
+
+    static let ramSizes = [1024, 2048, 2560, 4096]
+
+    /// The lowest SCSI ID that is not taken. 7 is the Mac itself.
+    var freeSCSIID: Int? {
+        (0...6).first { id in !hardDisks.contains { $0.scsiID == id } }
+    }
+}
+
+/// Configurations on disk, in Application Support/Fridge68.
+enum ConfigurationStore {
+    static let folder: URL = {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let folder = base.appendingPathComponent("Fridge68", isDirectory: true)
+        for name in ["Configurations", "Parameter RAM"] {
+            try? FileManager.default.createDirectory(
+                at: folder.appendingPathComponent(name, isDirectory: true), withIntermediateDirectories: true)
+        }
+        return folder
+    }()
+    private static let lastUsed = folder.appendingPathComponent("Last used.json")
+
+    static func file(_ name: String) -> URL {
+        // A slash or colon cannot be part of a file name.
+        let safe = name.map { "/:".contains($0) ? "-" : $0 }
+        return folder.appendingPathComponent("Configurations").appendingPathComponent(String(safe) + ".json")
+    }
+    static func parameterRAM(_ configuration: Configuration) -> URL {
+        folder.appendingPathComponent("Parameter RAM").appendingPathComponent(configuration.id.uuidString)
+    }
+
+    static func names() -> [String] {
+        let files = try? FileManager.default.contentsOfDirectory(
+            at: folder.appendingPathComponent("Configurations"), includingPropertiesForKeys: nil)
+        return (files ?? []).filter { $0.pathExtension == "json" }
+            .map { $0.deletingPathExtension().lastPathComponent }
+            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+    static func load(_ name: String) throws -> Configuration {
+        var c = try read(file(name))
+        c.name = name
+        return c
+    }
+    static func save(_ configuration: Configuration) throws {
+        try write(configuration, to: file(configuration.name))
+    }
+    static func delete(_ name: String) throws {
+        try FileManager.default.trashItem(at: file(name), resultingItemURL: nil)
+    }
+
+    static func loadLastUsed() -> Configuration {
+        (try? read(lastUsed)) ?? Configuration()
+    }
+    static func saveLastUsed(_ configuration: Configuration) {
+        try? write(configuration, to: lastUsed)
+    }
+
+    private static func read(_ url: URL) throws -> Configuration {
+        var c = try JSONDecoder().decode(Configuration.self, from: Data(contentsOf: url))
+        while c.floppies.count < 2 { c.floppies.append(Floppy()) }
+        return c
+    }
+    private static func write(_ configuration: Configuration, to url: URL) throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        try encoder.encode(configuration).write(to: url, options: .atomic)
+    }
+}

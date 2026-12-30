@@ -2,8 +2,8 @@
 
 A 68k Macintosh emulator written from scratch, aimed at Apple silicon Macs.
 The goal is every generation from the 68000 to the 68040, at the exact original
-speed or as fast as the host allows. This is early work: so far there is a
-headless Mac Plus and no app.
+speed or as fast as the host allows. This is early work: so far it emulates the
+Mac Plus.
 
 ## State
 
@@ -27,6 +27,17 @@ included and must not be committed.
 That saves `desktop.png`. Run it with `--help` for the other options. Disk images are only changed with
 `--write`.
 
+## The app
+
+    scripts/make-app.sh
+    open build/Fridge68.app
+
+This needs macOS 13 or later, Rust, and Xcode or its command line tools. Choose
+your ROM and a startup floppy or hard disk, then Start. Click the screen to give
+the Mac the mouse, Control-Option to get it back, and F12 for the settings.
+
+The app has not been compiled yet, so expect errors.
+
 ## Layout
 
 | Path | What |
@@ -34,6 +45,8 @@ That saves `desktop.png`. Run it with `--help` for the other options. Disk image
 | `crates/fridge-cpu` | The 68000. It reports each bus cycle to a `Bus`, which owns time. |
 | `crates/fridge-core` | The machine and its chips, with no UI dependencies. |
 | `crates/fridge-cli` | Headless runner: screenshots, sound, scripted input, tracing. |
+| `crates/fridge-ffi` | Runs the machine on its own thread at the right speed, behind a C interface. |
+| `app` | The Mac app, in Swift. |
 | `tools/bootdisk` | Our own test disks, which boot on a ROM. |
 
 ## Tests
@@ -42,5 +55,6 @@ That saves `desktop.png`. Run it with `--help` for the other options. Disk image
     cargo test --release
     scripts/rom-disk-test.sh plus.rom
     scripts/system6-test.sh plus.rom floppy-folder out-folder
+    scripts/c-interface-test.sh plus.rom system-floppy.img hard-disk.img
 
-The last two need a ROM or Apple disks, so they do not run in CI.
+The last three need a ROM or Apple disks, so they do not run in CI.

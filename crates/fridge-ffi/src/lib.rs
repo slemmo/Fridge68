@@ -1,0 +1,154 @@
+//! C interface for the app. See include/fridge.h.
+//!
+//! Every function taking a session needs the pointer `fridge_start` returned,
+//! before `fridge_stop`. Strings are UTF-8 and end in a zero byte.
+#![allow(clippy::missing_safety_doc)]
+
+pub mod session;
+
+use fridge_core::plus::{HEIGHT, WIDTH};
+use session::{Command, Config, Session, Speed, Status};
+use std::ffi::{c_char, CStr, OsStr};
+use std::os::unix::ffi::OsStrExt;
+use std::path::PathBuf;
+
+#[repr(C)]
+pub struct FridgeHardDisk {
+    path: *const c_char,
+    scsi_id: u32,
+    read_only: bool,
+}
+#[repr(C)]
+pub struct FridgeConfig {
+    rom: *const c_char,
+    ram_kb: u32,
+    floppy_drives: u32,
+    hard_disks: *const FridgeHardDisk,
+    hard_disk_count: usize,
+    pram: *const c_char,
+    clock: u32,
+}
+
+unsafe fn path(p: *const c_char) -> PathBuf {
+    PathBuf::from(OsStr::from_bytes(CStr::from_ptr(p).to_bytes()))
+}
+/// Copy a message, cut at a character boundary if it is too long.
+unsafe fn put(text: &str, out: *mut c_char, size: usize) {
+    if out.is_null() || size == 0 {
+        return;
+    }
+    let mut n = text.len().min(size - 1);
+    while !text.is_char_boundary(n) {
+        n -= 1;
+    }
+    std::ptr::copy_nonoverlapping(text.as_ptr(), out.cast(), n);
+    *out.add(n) = 0;
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn fridge_start(c: *const FridgeConfig, error: *mut c_char, size: usize) -> *mut Session {
+    let c = &*c;
+    let disks = if c.hard_disk_count == 0 { &[] } else { std::slice::from_raw_parts(c.hard_disks, c.hard_disk_count) };
+    let config = Config {
+        rom: path(c.rom),
+        ram_kb: c.ram_kb as usize,
+        floppy_drives: c.floppy_drives as usize,
+        hard_disks: disks.iter().map(|d| (d.scsi_id as usize, path(d.path), d.read_only)).collect(),
+        pram: (!c.pram.is_null()).then(|| path(c.pram)),
+        clock: c.clock,
+    };
+    match Session::start(config) {
+        Ok(s) => Box::into_raw(Box::new(s)),
+        Err(e) => {
+            put(&e, error, size);
+            std::ptr::null_mut()
+        }
+    }
+}
+#[no_mangle]
+pub unsafe extern "C" fn fridge_stop(s: *mut Session) {
+    if !s.is_null() {
+        drop(Box::from_raw(s));
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn fridge_key(s: *mut Session, code: u8, down: bool) {
+    (*s).send(Command::Key(code, down));
+}
+#[no_mangle]
+pub unsafe extern "C" fn fridge_release_keys(s: *mut Session) {
+    (*s).send(Command::ReleaseKeys);
+}
+#[no_mangle]
+pub unsafe extern "C" fn fridge_mouse(s: *mut Session, dx: i32, dy: i32) {
+    (*s).send(Command::Mouse(dx, dy));
+}
+#[no_mangle]
+pub unsafe extern "C" fn fridge_button(s: *mut Session, down: bool) {
+    (*s).send(Command::Button(down));
+}
+#[no_mangle]
+pub unsafe extern "C" fn fridge_reset(s: *mut Session) {
+    (*s).send(Command::Reset);
+}
+#[no_mangle]
+pub unsafe extern "C" fn fridge_interrupt(s: *mut Session, down: bool) {
+    (*s).send(Command::Interrupt(down));
+}
+#[no_mangle]
+pub unsafe extern "C" fn fridge_pause(s: *mut Session, paused: bool) {
+    (*s).send(Command::Pause(paused));
+}
+#[no_mangle]
+pub unsafe extern "C" fn fridge_speed(s: *mut Session, speed: u32) {
+    (*s).send(Command::Speed(if speed == 1 { Speed::Unlimited } else { Speed::Exact }));
+}
+#[no_mangle]
+pub unsafe extern "C" fn fridge_insert(s: *mut Session, drive: u32, p: *const c_char, read_only: bool) {
+    (*s).send(Command::Insert { drive: drive as usize, path: path(p), read_only });
+}
+#[no_mangle]
+pub unsafe extern "C" fn fridge_eject(s: *mut Session, drive: u32) {
+    (*s).send(Command::Eject(drive as usize));
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn fridge_frame(s: *mut Session, seen: u64, pixels: *mut u8) -> u64 {
+    (*s).frame(seen, std::slice::from_raw_parts_mut(pixels, WIDTH * HEIGHT))
+}
+#[no_mangle]
+pub unsafe extern "C" fn fridge_audio(s: *mut Session, samples: *mut i16, count: usize) {
+    (*s).audio(std::slice::from_raw_parts_mut(samples, count));
+}
+#[no_mangle]
+pub unsafe extern "C" fn fridge_status(s: *mut Session) -> Status {
+    (*s).status()
+}
+/// Paths are cut if they do not fit.
+#[no_mangle]
+pub unsafe extern "C" fn fridge_disk(s: *mut Session, drive: u32, text: *mut c_char, size: usize) -> bool {
+    (*s).disk(drive as usize).map(|p| put(&p.to_string_lossy(), text, size)).is_some()
+}
+#[no_mangle]
+pub unsafe extern "C" fn fridge_message(s: *mut Session, text: *mut c_char, size: usize) -> bool {
+    (*s).message().map(|m| put(&m, text, size)).is_some()
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn fridge_check_rom(p: *const c_char, text: *mut c_char, size: usize) -> bool {
+    let r = std::fs::read(path(p)).map_err(|e| e.to_string());
+    let r = r.and_then(|rom| session::rom_version(&rom).map(str::to_string));
+    put(r.as_ref().unwrap_or_else(|e| e), text, size);
+    r.is_ok()
+}
+#[no_mangle]
+pub unsafe extern "C" fn fridge_create_image(p: *const c_char, bytes: u64, error: *mut c_char, size: usize) -> bool {
+    match session::create_image(&path(p), bytes) {
+        Ok(()) => true,
+        Err(e) => {
+            put(&e.to_string(), error, size);
+            false
+        }
+    }
+}

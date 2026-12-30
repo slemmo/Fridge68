@@ -129,6 +129,14 @@ impl MacPlus {
         self.bus.due[EV_KEYBOARD] = self.bus.keyboard.deadline;
         self.bus.reschedule();
     }
+    /// Let go of every key and the mouse button.
+    pub fn release_input(&mut self) {
+        let now = self.bus.now;
+        self.bus.keyboard.release_all(now);
+        self.bus.due[EV_KEYBOARD] = self.bus.keyboard.deadline;
+        self.bus.reschedule();
+        self.bus.mouse_button = false;
+    }
     /// Relative movement in mouse counts.
     pub fn move_mouse(&mut self, dx: i32, dy: i32) {
         self.bus.mouse[0] += dx;
