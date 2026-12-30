@@ -1,20 +1,26 @@
 //! A machine running on its own thread, paced to real time.
 
-use fridge_core::disk::FileDisk;
+use fridge_core::disk::{Disk, FileDisk};
 use fridge_core::floppy::Floppy;
+use fridge_core::folder::{self, FolderDisk};
 use fridge_core::plus::{CLOCK_HZ, FRAME, HEIGHT, LINES, WIDTH};
 use fridge_core::MacPlus;
 use std::collections::VecDeque;
+use std::ffi::{c_char, CString};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Sound buffered before playback starts, and the most that is kept.
 const AUDIO_START: usize = 3 * LINES as usize;
 const AUDIO_LIMIT: usize = 8 * LINES as usize;
 const TICK: Duration = Duration::from_nanos(FRAME * 1_000_000_000 / CLOCK_HZ);
+
+/// Moves a file or folder to the Trash.
+pub type TrashFn = extern "C" fn(*const c_char) -> bool;
 
 #[derive(Clone, Default)]
 pub struct Config {
@@ -22,12 +28,14 @@ pub struct Config {
     pub ram_kb: usize,
     /// How many floppy drives are connected, 1 or 2.
     pub floppy_drives: usize,
-    /// SCSI ID, image, read-only.
+    /// SCSI ID, image or folder, read-only.
     pub hard_disks: Vec<(usize, PathBuf, bool)>,
     /// Where parameter RAM is kept between runs.
     pub pram: Option<PathBuf>,
     /// Seconds since 1904 in local time.
     pub clock: u32,
+    /// Without this, what the Mac deletes from a folder is gone for good.
+    pub trash: Option<TrashFn>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -113,8 +121,12 @@ impl Session {
             if *id > 6 {
                 return Err(format!("SCSI ID {id} is not 0 to 6"));
             }
-            let disk = FileDisk::open(path, *read_only).map_err(|e| format!("{}: {e}", path.display()))?;
-            mac.bus.scsi.attach(*id, Box::new(disk));
+            let disk: Box<dyn Disk> = if path.is_dir() {
+                Box::new(open_folder(path, *read_only, &config)?)
+            } else {
+                Box::new(FileDisk::open(path, *read_only).map_err(|e| format!("{}: {e}", path.display()))?)
+            };
+            mac.bus.scsi.attach(*id, disk);
         }
         for d in mac.bus.iwm.drives.iter_mut().take(config.floppy_drives.max(1)) {
             d.connected = true;
@@ -371,6 +383,10 @@ impl Worker {
                 self.mac.bus.iwm.drives[d].disk = Some(disk);
             }
         }
+        for t in self.mac.bus.scsi.targets.iter_mut().flatten() {
+            let messages = t.disk.sync(always);
+            lock(&self.shared.messages).extend(messages);
+        }
         let pram = self.mac.bus.rtc.pram;
         if let Some(path) = self.pram.as_ref().filter(|_| pram != self.saved_pram) {
             if let Err(e) = replace(path, &pram) {
@@ -408,6 +424,19 @@ impl Worker {
 
 fn read(p: &Path) -> Result<Vec<u8>, String> {
     std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()))
+}
+fn open_folder(path: &Path, read_only: bool, config: &Config) -> Result<FolderDisk, String> {
+    let utc = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    // Time zones differ by quarters of an hour. The rest is delay.
+    let ahead = config.clock as i64 - utc - 2_082_844_800;
+    let utc_offset = (ahead + 450).div_euclid(900) * 900;
+    let trash = config.trash.map(|trash| -> folder::Trash {
+        Box::new(move |p| match CString::new(p.as_os_str().as_bytes()) {
+            Ok(c) if trash(c.as_ptr()) => Ok(()),
+            _ => Err("it could not be moved to the Trash".into()),
+        })
+    });
+    FolderDisk::open(path, folder::Options { read_only, utc_offset, trash })
 }
 fn open_floppy(path: &Path, read_only: bool) -> Result<Floppy, String> {
     let mut f = Floppy::from_file(read(path)?).map_err(|e| format!("{}: {e}", path.display()))?;

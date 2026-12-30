@@ -2,6 +2,7 @@
 
 pub mod disk;
 pub mod floppy;
+pub mod folder;
 pub mod gcr;
 pub mod iwm;
 pub mod keyboard;

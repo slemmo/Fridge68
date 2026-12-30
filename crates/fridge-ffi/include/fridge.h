@@ -12,7 +12,7 @@
 typedef struct FridgeSession FridgeSession;
 
 typedef struct {
-    const char *path;
+    const char *path;             // a disk image, or a folder to show as a disk
     uint32_t scsi_id;
     bool read_only;
 } FridgeHardDisk;
@@ -25,6 +25,9 @@ typedef struct {
     size_t hard_disk_count;
     const char *pram;             // file for parameter RAM, or NULL
     uint32_t clock;               // seconds since 1904, local time
+    // Moves something the Mac deleted from a folder to the Trash, and says if
+    // that worked. Called on the engine's thread. NULL deletes it for good.
+    bool (*trash)(const char *path);
 } FridgeConfig;
 
 typedef struct {

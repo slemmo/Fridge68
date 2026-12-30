@@ -178,9 +178,11 @@ private struct ROMStatus: View {
 
 @MainActor
 enum Panels {
-    static func open(path: String = "") -> URL? {
+    static func open(path: String = "", folder: Bool = false) -> URL? {
         let p = NSOpenPanel()
-        p.canChooseDirectories = false
+        p.canChooseDirectories = folder
+        p.canChooseFiles = !folder
+        p.canCreateDirectories = folder
         if !path.isEmpty { p.directoryURL = URL(fileURLWithPath: path).deletingLastPathComponent() }
         return p.runModal() == .OK ? p.url : nil
     }
@@ -366,6 +368,9 @@ private struct HardDiskPage: View {
                 Button("Add an existing image…") {
                     if let url = Panels.open() { add(url) }
                 }
+                Button("Add a folder on this Mac…") {
+                    if let url = Panels.open(folder: true) { add(url, folder: true) }
+                }
                 HStack {
                     Picker("New disk", selection: $megabytes) {
                         ForEach([20, 40, 80, 160, 500], id: \.self) { Text("\($0) MB").tag($0) }
@@ -376,22 +381,26 @@ private struct HardDiskPage: View {
                     }
                 }
                 Note("Initialize a new disk with Apple HD SC Setup, which is on the System 6 disk Utilities 1.")
+                Note(
+                    "A folder shows up as a hard disk in the emulated Mac, ready to use, and files can go both ways. "
+                        + "If you add files to the folder while the Mac is running, drag its icon to the Mac's Trash. "
+                        + "It comes back with the new files. A folder cannot be the startup disk.")
             }
             .disabled(emulator.configuration.freeSCSIID == nil)
         }
     }
-    private func add(_ url: URL) {
+    private func add(_ url: URL, folder: Bool = false) {
         guard let id = emulator.configuration.freeSCSIID else { return }
         if emulator.configuration.hardDisks.contains(where: { $0.path == url.path }) {
             emulator.error = "\(url.lastPathComponent) is already in the list."
             return
         }
-        emulator.configuration.hardDisks.append(HardDisk(scsiID: id, path: url.path))
+        emulator.configuration.hardDisks.append(HardDisk(scsiID: id, path: url.path, folder: folder ? true : nil))
         emulator.configuration.hardDisks.sort { $0.scsiID < $1.scsiID }
     }
     private func row(_ disk: HardDisk) -> some View {
         HStack {
-            Image(systemName: "internaldrive")
+            Image(systemName: disk.folder == true ? "folder" : "internaldrive")
             Text((disk.path as NSString).lastPathComponent).lineLimit(1).truncationMode(.middle).help(disk.path)
             Spacer()
             Toggle("Read only", isOn: Binding(

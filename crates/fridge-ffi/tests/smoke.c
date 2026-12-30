@@ -13,7 +13,7 @@ int main(int argc, char **argv) {
     assert(!fridge_check_rom("/nonexistent", text, 10) && strlen(text) == 9);
 
     FridgeHardDisk hd = {argv[2], 3, true};
-    FridgeConfig c = {argv[1], 1024, 2, &hd, 1, NULL, 3000000000u};
+    FridgeConfig c = {argv[1], 1024, 2, &hd, 1, NULL, 3000000000u, NULL};
     FridgeConfig bad = c;
     bad.ram_kb = 3000;
     assert(!fridge_start(&bad, text, sizeof text));

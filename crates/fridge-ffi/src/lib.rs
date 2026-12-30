@@ -27,6 +27,7 @@ pub struct FridgeConfig {
     hard_disk_count: usize,
     pram: *const c_char,
     clock: u32,
+    trash: Option<session::TrashFn>,
 }
 
 unsafe fn path(p: *const c_char) -> PathBuf {
@@ -56,6 +57,7 @@ pub unsafe extern "C" fn fridge_start(c: *const FridgeConfig, error: *mut c_char
         hard_disks: disks.iter().map(|d| (d.scsi_id as usize, path(d.path), d.read_only)).collect(),
         pram: (!c.pram.is_null()).then(|| path(c.pram)),
         clock: c.clock,
+        trash: c.trash,
     };
     match Session::start(config) {
         Ok(s) => Box::into_raw(Box::new(s)),

@@ -1,8 +1,9 @@
 //! Boots a Mac without a window. A script of timed actions drives the mouse
 //! and keyboard and saves screenshots, which makes boots testable anywhere.
 
-use fridge_core::disk::FileDisk;
+use fridge_core::disk::{Disk, FileDisk};
 use fridge_core::floppy::Floppy;
+use fridge_core::folder::{self, FolderDisk};
 use fridge_core::plus::{CLOCK_HZ, HEIGHT, WIDTH};
 use fridge_core::MacPlus;
 use std::path::{Path, PathBuf};
@@ -13,7 +14,9 @@ usage: fridge68 --rom FILE [options]
   --ram MB            1, 2, 2.5 or 4 (default 4)
   --floppy FILE       disk in the internal drive (repeat for the external one)
   --hd ID=FILE        SCSI hard disk image, opened read-only unless --write
-  --write             let the Mac change the disk image files
+  --folder ID=DIR     a folder as a SCSI hard disk, read-only unless --write
+  --write             let the Mac change the disk image files and folders. What
+                      it deletes from a folder is gone for good
   --seconds N         emulated time to run (default 30)
   --out DIR           where screenshots go (default .)
   --wav FILE          save the sound
@@ -51,11 +54,11 @@ fn main() {
             "--rom" => rom = Some(val()),
             "--ram" => ram = val().parse().unwrap_or_else(|_| fail("bad --ram")),
             "--floppy" => floppies.push(val()),
-            "--hd" => {
+            "--hd" | "--folder" => {
                 let v = val();
-                let (id, f) = v.split_once('=').unwrap_or_else(|| fail("--hd wants ID=FILE"));
+                let (id, f) = v.split_once('=').unwrap_or_else(|| fail(format!("{a} wants ID=PATH")));
                 let id = id.parse::<usize>().ok().filter(|&i| i < 7).unwrap_or_else(|| fail("SCSI IDs are 0 to 6"));
-                disks.push((id, f.to_string()));
+                disks.push((id, f.to_string(), a == "--folder"));
             }
             "--write" => write = true,
             "--seconds" => seconds = val().parse().unwrap_or_else(|_| fail("bad --seconds")),
@@ -83,9 +86,15 @@ fn main() {
         mac.bus.iwm.drives[i].connected = true;
         mac.bus.iwm.drives[i].disk = Some(open_floppy(f, write));
     }
-    for (id, f) in &disks {
-        let d = FileDisk::open(Path::new(f), !write).unwrap_or_else(|e| fail(format!("{f}: {e}")));
-        mac.bus.scsi.attach(*id, Box::new(d));
+    for (id, f, folder) in &disks {
+        let path = Path::new(f);
+        let d: Box<dyn Disk> = if *folder {
+            let options = folder::Options { read_only: !write, ..Default::default() };
+            Box::new(FolderDisk::open(path, options).unwrap_or_else(|e| fail(e)))
+        } else {
+            Box::new(FileDisk::open(path, !write).unwrap_or_else(|e| fail(format!("{f}: {e}"))))
+        };
+        mac.bus.scsi.attach(*id, d);
     }
 
     actions.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -115,12 +124,16 @@ fn main() {
         } else {
             mac.bus.audio.clear();
         }
+        if mac.bus.frames % 60 == 0 {
+            sync(&mut mac, false);
+        }
         for d in 0..2 {
             if mac.bus.iwm.drives[d].ejected.take().is_some() {
                 eprintln!("[{:.2}s] drive {d}: disk ejected", mac.bus.now as f64 / CLOCK_HZ as f64);
             }
         }
     }
+    sync(&mut mac, true);
     let took = started.elapsed().as_secs_f64();
     eprintln!(
         "{seconds} emulated seconds in {took:.2} s ({:.0}x), {:.2} MIPS emulated",
@@ -150,6 +163,16 @@ fn main() {
             if let Some(d) = mac.bus.iwm.drives[i].disk.as_mut().filter(|d| d.modified) {
                 std::fs::write(f, d.to_file()).unwrap_or_else(|e| fail(format!("{f}: {e}")));
             }
+        }
+    }
+}
+
+/// Save changes to the hard disks, and pass on what they have to say.
+fn sync(mac: &mut MacPlus, last: bool) {
+    let time = mac.bus.now as f64 / CLOCK_HZ as f64;
+    for t in mac.bus.scsi.targets.iter_mut().flatten() {
+        for m in t.disk.sync(last) {
+            eprintln!("[{time:.2}s] {m}");
         }
     }
 }

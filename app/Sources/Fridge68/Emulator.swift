@@ -9,6 +9,13 @@ private func text<R>(_ fill: (UnsafeMutablePointer<CChar>, Int) -> R) -> (R, Str
     return (result, String(cString: buffer))
 }
 
+/// Called by the engine, on its own thread.
+private func moveToTrash(_ path: UnsafePointer<CChar>?) -> Bool {
+    guard let path else { return false }
+    let url = URL(fileURLWithPath: String(cString: path))
+    return (try? FileManager.default.trashItem(at: url, resultingItemURL: nil)) != nil
+}
+
 struct EmulatorError: LocalizedError {
     let errorDescription: String?
     init(_ message: String) { errorDescription = message }
@@ -36,7 +43,8 @@ final class Session {
                     disks.withUnsafeBufferPointer { disks in
                         var config = FridgeConfig(
                             rom: rom, ram_kb: UInt32(c.ramKB), floppy_drives: UInt32(c.floppyDrives),
-                            hard_disks: disks.baseAddress, hard_disk_count: disks.count, pram: pram, clock: clock)
+                            hard_disks: disks.baseAddress, hard_disk_count: disks.count, pram: pram, clock: clock,
+                            trash: moveToTrash)
                         return fridge_start(&config, error, size)
                     }
                 }

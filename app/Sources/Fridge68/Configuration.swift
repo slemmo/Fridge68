@@ -4,6 +4,8 @@ struct HardDisk: Codable, Equatable, Identifiable {
     var scsiID: Int
     var path: String
     var readOnly = false
+    /// The path is a folder, not a disk image. Missing in older files.
+    var folder: Bool?
     var id: Int { scsiID }
 }
 
