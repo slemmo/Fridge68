@@ -1,0 +1,714 @@
+//! Macintosh Quadra 800.
+//!
+//! Time is in clocks of the 33.33 MHz processor. The MEMC chip runs the memory
+//! and makes the picture, the IOSB chip holds both VIAs, sound and floppy
+//! control, and the 53C96 has its own window for data.
+
+use crate::dafb::{Dafb, VRAM};
+use crate::easc::Easc;
+use crate::io::{self, Io};
+use crate::iwm::Drive;
+use crate::machine::{Machine, Picture};
+use crate::rtc::Rtc;
+use crate::scsi::Scsi;
+use crate::scsi96::Scsi96;
+use crate::se30::{get, put};
+use crate::via::{self, Effect, Via};
+use fridge_cpu::{Bus32, BusError, M68040};
+
+pub const CLOCK_HZ: u64 = 33_333_333;
+/// What the 13" RGB monitor puts on its sense lines.
+const MONITOR: u8 = 6;
+
+// Clocks per access. Apple published none of these; they are estimates from
+// the speed of the memory chips.
+const RAM_READ: u64 = 5;
+const RAM_WRITE: u64 = 4;
+const RAM_LINE: u64 = 8;
+const ROM_READ: u64 = 7;
+const ROM_LINE: u64 = 22;
+const VRAM_READ: u64 = 7;
+const VRAM_WRITE: u64 = 4;
+const DEVICE: u64 = 12;
+const SCSI_DATA: u64 = 6;
+/// The SCC wants 2.2 microseconds between accesses.
+const SCC_RECOVERY: u64 = 73;
+const BUS_TIMEOUT: u64 = 600;
+
+const ROM_SIZE: usize = 0x10_0000;
+/// Memory banks sit at multiples of 4 MB.
+const UNIT: usize = 4 << 20;
+const NOTHING: u32 = u32::MAX;
+
+const EV_VIDEO: usize = 0;
+const EV_IO: usize = 1;
+const EV_SCSI: usize = 2;
+const EV_VIA2: usize = 3;
+
+const PROCESSOR_ID: u32 = 0xa55a_2bad;
+
+/// Ethernet controller without a network behind it.
+struct Sonic {
+    regs: [u16; 64],
+}
+impl Sonic {
+    const COMMAND: usize = 0;
+    const TRANSMIT: usize = 3;
+    const MASK: usize = 4;
+    const STATUS: usize = 5;
+    const SETUP_DONE: u16 = 0x1000;
+    const INTERRUPT_TEST: u16 = 0x8000;
+
+    fn new() -> Self {
+        let mut regs = [0; 64];
+        (regs[Self::COMMAND], regs[Self::TRANSMIT]) = (0x94, 0x0101);
+        regs[0x28] = 4; // chip revision
+        Self { regs }
+    }
+    fn irq(&self) -> bool {
+        self.regs[Self::STATUS] & self.regs[Self::MASK] != 0
+    }
+    fn write(&mut self, r: usize, v: u16) {
+        match r {
+            Self::COMMAND if v & 0x80 != 0 => self.regs[r] |= 0x80,
+            Self::COMMAND => {
+                // Loading the address filter works; so does "read resources".
+                if v & 0x200 != 0 {
+                    self.regs[Self::STATUS] |= Self::SETUP_DONE;
+                }
+                self.regs[r] = v & 0x3c;
+            }
+            Self::STATUS => self.regs[r] &= !v,
+            Self::TRANSMIT => {
+                if v & !self.regs[r] & Self::INTERRUPT_TEST != 0 {
+                    self.regs[Self::STATUS] |= 0x800;
+                }
+                self.regs[r] = v & 0xf000 | self.regs[r] & 0xfff;
+            }
+            0x28 => {}
+            _ => self.regs[r] = v,
+        }
+    }
+}
+
+pub struct QuadraBus {
+    pub now: u64,
+    next: u64,
+    due: [u64; 4],
+
+    ram: Vec<u8>,
+    /// Size of each bank and where it begins in `ram`.
+    banks: Vec<(usize, usize)>,
+    /// Where each 4 MB of the first gigabyte lands in `ram`.
+    map: [u32; 256],
+    memc: [u32; 16],
+    rom: Vec<u8>,
+    overlay: bool,
+
+    pub io: Io,
+    pub via2: Via,
+    slot_irq: bool,
+    dafb: Dafb,
+    scsi96: Scsi96,
+    scsi_irq: bool,
+    sonic: Sonic,
+    iosb: [u8; 32],
+    kiwi: [u32; 64],
+    scc_ready: u64,
+    pub interrupt_switch: bool,
+    pub powered_off: bool,
+}
+
+pub struct MacQuadra800 {
+    pub cpu: M68040,
+    pub bus: QuadraBus,
+}
+
+/// The modules in the four sockets for a total in megabytes; 8 are soldered in.
+fn modules(mb: usize) -> Option<&'static [usize]> {
+    Some(match mb {
+        8 => &[],
+        12 => &[4],
+        16 => &[8],
+        24 => &[16],
+        32 => &[16, 8],
+        40 => &[32],
+        72 => &[32, 32],
+        136 => &[32, 32, 32, 32],
+        _ => return None,
+    })
+}
+
+/// The time of the shared chips.
+#[inline]
+fn chip_time(now: u64) -> u64 {
+    now * 3672 / 15625
+}
+/// The first processor clock at or after a time of the shared chips.
+fn cpu_time(chips: u64) -> u64 {
+    match chips.checked_mul(15625) {
+        Some(v) => v.div_ceil(3672),
+        None => u64::MAX,
+    }
+}
+
+impl MacQuadra800 {
+    pub fn new(rom: Vec<u8>, ram_size: usize) -> Result<Self, String> {
+        if rom.len() != ROM_SIZE {
+            return Err(format!("a Quadra 800 ROM is 1024 KB, this file is {} KB", rom.len() / 1024));
+        }
+        let sockets = (ram_size & 0xf_ffff == 0)
+            .then(|| modules(ram_size >> 20))
+            .flatten()
+            .ok_or("a Quadra 800 takes 8, 12, 16, 24, 32, 40, 72 or 136 MB of memory")?;
+        let mut banks = vec![(0, 0); 10];
+        let mut at = 0;
+        let mut fit = |bank: usize, mb: usize| {
+            banks[bank] = (mb << 20, at);
+            at += mb << 20;
+        };
+        fit(0, 4);
+        fit(1, 4);
+        for (i, &m) in sockets.iter().enumerate() {
+            // 8 and 32 MB modules have two sides.
+            let sides = if m == 8 || m == 32 { 2 } else { 1 };
+            (0..sides).for_each(|s| fit(2 + 2 * i + s, m / sides));
+        }
+        let mut memc = [0; 16];
+        (0..10).for_each(|b| memc[1 + b] = 0x100 + 0x10 * b as u32);
+        memc[11] = 0xff;
+        let mut io = Io::new(true);
+        io.easc = Some(Easc::new(0xbb));
+        let mut bus = QuadraBus {
+            now: 0,
+            next: 0,
+            due: [u64::MAX; 4],
+            ram: vec![0; ram_size],
+            banks,
+            map: [NOTHING; 256],
+            memc,
+            rom,
+            overlay: true,
+            io,
+            via2: Via::new(),
+            slot_irq: false,
+            dafb: Dafb::new(CLOCK_HZ, MONITOR),
+            scsi96: Scsi96::new(25_000_000),
+            scsi_irq: false,
+            sonic: Sonic::new(),
+            iosb: [0; 32],
+            kiwi: [0; 64],
+            scc_ready: 0,
+            interrupt_switch: false,
+            powered_off: false,
+        };
+        bus.map_banks();
+        bus.reschedule();
+        let mut m = Self { cpu: M68040::new(), bus };
+        m.cpu.reset(&mut m.bus);
+        Ok(m)
+    }
+}
+
+impl Machine for MacQuadra800 {
+    fn clock_hz(&self) -> u64 {
+        CLOCK_HZ
+    }
+    fn now(&self) -> u64 {
+        self.bus.now
+    }
+    fn frames(&self) -> u64 {
+        self.bus.dafb.frames
+    }
+    fn frame_clocks(&self) -> u64 {
+        self.bus.dafb.frame_clocks()
+    }
+    fn instructions(&self) -> u64 {
+        self.cpu.instructions
+    }
+    fn step(&mut self) {
+        self.cpu.step(&mut self.bus);
+    }
+    fn run_frame(&mut self) {
+        let f = self.bus.dafb.frames;
+        while self.bus.dafb.frames == f {
+            self.cpu.step(&mut self.bus);
+        }
+    }
+    fn reset(&mut self) {
+        self.bus.reset_devices();
+        self.cpu.reset(&mut self.bus);
+    }
+    fn powered_off(&self) -> bool {
+        self.bus.powered_off
+    }
+    fn interrupt(&mut self, down: bool) {
+        self.bus.interrupt_switch = down;
+    }
+    fn halted(&self) -> bool {
+        self.cpu.is_halted()
+    }
+
+    fn picture(&self) -> Picture<'_> {
+        self.bus.dafb.picture()
+    }
+    fn audio(&mut self) -> &mut Vec<i16> {
+        &mut self.bus.io.audio
+    }
+
+    fn key(&mut self, code: u8, down: bool) {
+        self.bus.io.adb.key(code, down);
+    }
+    fn move_mouse(&mut self, dx: i32, dy: i32) {
+        self.bus.io.adb.move_mouse(dx, dy);
+    }
+    fn mouse_pending(&self) -> bool {
+        self.bus.io.adb.busy()
+    }
+    fn set_button(&mut self, down: bool) {
+        self.bus.io.adb.set_button(down);
+    }
+    fn release_input(&mut self) {
+        self.bus.io.adb.release_all();
+    }
+
+    fn drives(&mut self) -> &mut [Drive; 2] {
+        &mut self.bus.io.swim.iwm.drives
+    }
+    fn scsi(&mut self) -> &mut Scsi {
+        &mut self.bus.io.scsi
+    }
+    fn rtc(&mut self) -> &mut Rtc {
+        &mut self.bus.io.rtc
+    }
+
+    fn ram(&self) -> &[u8] {
+        &self.bus.ram
+    }
+    fn ram_at(&mut self, addr: u32) -> &[u8] {
+        let p = self.cpu.peek_translation(&mut self.bus, addr);
+        &self.bus.ram[p.and_then(|p| self.bus.ram_index(p)).unwrap_or(0)..]
+    }
+    fn pc(&self) -> u32 {
+        self.cpu.pc
+    }
+    fn opcode(&self) -> Option<u16> {
+        let a = self.cpu.pc;
+        let v = match a >> 28 {
+            4 => &self.bus.rom[a as usize & (ROM_SIZE - 1)..],
+            0..=3 => &self.bus.ram[self.bus.ram_index(a)?..],
+            _ => return None,
+        };
+        Some(u16::from_be_bytes([*v.first()?, *v.get(1)?]))
+    }
+    fn describe(&self) -> String {
+        let c = &self.cpu;
+        format!(
+            "pc {:08x} sr {:04x} vbr {:08x} cacr {:x} halted {} stopped {} overlay {}\nd {:08x?}\na {:08x?}\nmemc {:03x?}\nscsi {:?}\n{}",
+            c.pc,
+            c.sr(),
+            c.vbr,
+            c.cacr,
+            c.is_halted(),
+            c.is_stopped(),
+            self.bus.overlay,
+            c.d,
+            c.a,
+            self.bus.memc,
+            self.bus.scsi96,
+            self.bus.dafb.describe(),
+        )
+    }
+}
+
+impl QuadraBus {
+    // ---- time ------------------------------------------------------------------
+
+    fn reschedule(&mut self) {
+        self.due[EV_VIDEO] = self.dafb.due;
+        self.due[EV_IO] = cpu_time(self.io.next());
+        self.due[EV_SCSI] = cpu_time(self.scsi96.due);
+        self.due[EV_VIA2] = cpu_time(self.via2.next_tick().saturating_mul(io::E));
+        self.next = *self.due.iter().min().unwrap();
+    }
+    #[inline(always)]
+    fn pass(&mut self, clocks: u64) {
+        self.now += clocks;
+        if self.now >= self.next {
+            self.events();
+        }
+    }
+    #[cold]
+    #[inline(never)]
+    fn events(&mut self) {
+        while self.now >= self.next {
+            let (i, &at) = self.due.iter().enumerate().min_by_key(|(_, &t)| t).unwrap();
+            match i {
+                EV_VIDEO => self.dafb.event(),
+                EV_IO => self.io.run(chip_time(at)),
+                EV_SCSI => self.scsi96.event(),
+                _ => self.via2.advance(chip_time(at) / io::E),
+            }
+            self.lines_changed();
+        }
+    }
+    /// After anything that may have moved an interrupt line or an event.
+    fn lines_changed(&mut self) {
+        self.via2.raise(self.io.take_edges());
+        let scsi = self.scsi96.irq();
+        if scsi & !std::mem::replace(&mut self.scsi_irq, scsi) {
+            self.via2.raise(io::SCSI_IRQ);
+        }
+        let slot = self.slots() != 0x7f;
+        if slot & !std::mem::replace(&mut self.slot_irq, slot) {
+            self.via2.raise(via::IRQ_CA1);
+        }
+        self.reschedule();
+    }
+    /// Interrupt lines of the slots, active low: Ethernet, A to E, video.
+    fn slots(&self) -> u8 {
+        0x7f & !(self.sonic.irq() as u8 | (self.dafb.irq() as u8) << 6)
+    }
+
+    // ---- devices ----------------------------------------------------------------------
+
+    fn via_access(&mut self, second: bool, reg: u8, write: Option<u8>) -> u8 {
+        // In step with the E clock.
+        let c = chip_time(self.now);
+        let p = c % io::E;
+        let end = c - p + if p <= io::E / 2 { io::E } else { 2 * io::E };
+        self.pass(cpu_time(end).saturating_sub(self.now + 1));
+        let now = chip_time(self.now);
+        let v = if second {
+            self.via2(reg, now / io::E, write)
+        } else {
+            // The model's identity on PA6, PA4, PA2 and PA1: 0 1 0 1.
+            self.io.via1(reg, now, 0xff & !0x56 | 0x12, write)
+        };
+        self.lines_changed();
+        self.pass(1);
+        v
+    }
+    fn via2(&mut self, reg: u8, tick: u64, write: Option<u8>) -> u8 {
+        match write {
+            Some(v) => {
+                if self.via2.write(reg, tick, v) == Effect::PortB {
+                    self.powered_off |= self.via2.port_b(0xff) & 4 == 0;
+                }
+                0
+            }
+            None => {
+                let v = self.via2.read(reg, tick, 0x80 | self.slots(), 0xff);
+                // The data request of the SCSI chip can be seen as it is.
+                if reg == 13 {
+                    v & !1 | self.scsi96.request(&self.io.scsi) as u8
+                } else {
+                    v
+                }
+            }
+        }
+    }
+    /// The window where SCSI data crosses.
+    fn scsi_window(&mut self, size: u32, write: Option<u32>) -> Result<u32, BusError> {
+        self.pass(SCSI_DATA);
+        let limit = self.now + BUS_TIMEOUT;
+        while !self.scsi96.request(&self.io.scsi) {
+            if self.now >= limit {
+                return Err(BusError);
+            }
+            self.pass(16);
+        }
+        let mut v = 0;
+        for i in 0..size {
+            let out = write.map(|w| (w >> (8 * (size - 1 - i))) as u8);
+            let more = self.scsi96.request(&self.io.scsi);
+            v = v << 8 | if more { self.scsi96.window_byte(&mut self.io.scsi, out) as u32 } else { 0xff };
+        }
+        let now = chip_time(self.now);
+        self.scsi96.window_done(&mut self.io.scsi, now);
+        self.lines_changed();
+        Ok(v)
+    }
+    /// A register that is a long word: merge or cut out the bytes accessed.
+    fn long(addr: u32, size: u32, write: Option<u32>, old: u32) -> u32 {
+        let shift = 8 * (4 - (addr & 3) - size);
+        let mask = u32::MAX >> (32 - 8 * size);
+        match write {
+            Some(v) => old & !(mask << shift) | v << shift,
+            None => old >> shift & mask,
+        }
+    }
+    #[inline(never)]
+    fn io(&mut self, addr: u32, size: u32, write: Option<u32>) -> Result<u32, BusError> {
+        let a = addr & 0x3_ffff;
+        let window = a >> 13;
+        // Chips on eight data lines take the first byte of an access, and put
+        // theirs on all four lanes: the ROM tests bit 0 of a long word.
+        let byte = write.map(|v| (v >> (8 * (size - 1))) as u8);
+        let lanes = 0x0101_0101 >> (8 * (4 - size));
+        let reg = (a >> 9) as u8 & 15;
+        if window < 2 {
+            return Ok(self.via_access(window == 1, reg, byte) as u32 * lanes);
+        }
+        if window == 8 && a & 0x100 != 0 {
+            return self.scsi_window(size, write);
+        }
+        self.pass(DEVICE);
+        let now = chip_time(self.now);
+        let v = match window {
+            4 => {
+                const STATION: [u8; 8] = [0x10, 0, 0xe0, 0x90, 0xe0, 0x40, 0, 0x3f];
+                return Ok((0..size).fold(0, |v, i| v << 8 | STATION[(a + i) as usize & 7] as u32));
+            }
+            5 => {
+                let r = (a >> 2) as usize & 63;
+                let old = self.sonic.regs[r] as u32;
+                let v = Self::long(a, size, write, if write.is_some() && r == Sonic::STATUS { 0 } else { old });
+                if write.is_some() {
+                    self.sonic.write(r, v as u16);
+                }
+                self.lines_changed();
+                return Ok(v);
+            }
+            6 => {
+                self.pass(self.scc_ready.saturating_sub(self.now));
+                self.scc_ready = self.now + SCC_RECOVERY;
+                self.io.scc(a, chip_time(self.now), byte)
+            }
+            7 => {
+                let r = (a >> 2) as usize & 15;
+                let v = Self::long(a, size, write, self.memc[r]);
+                if write.is_some() {
+                    self.memc[r] = v;
+                    self.map_banks();
+                } else if r == 0 {
+                    return Ok(v & Self::long(a, size, None, !0xe00));
+                }
+                return Ok(v);
+            }
+            8 => match byte {
+                Some(v) => {
+                    self.scsi96.write((a >> 4) as u8, v, &mut self.io.scsi, now);
+                    0
+                }
+                None => self.scsi96.read((a >> 4) as u8, &mut self.io.scsi, now),
+            },
+            10 => {
+                let mut v = 0;
+                for i in 0..size {
+                    let out = write.map(|w| (w >> (8 * (size - 1 - i))) as u8);
+                    v = v << 8 | self.io.asc(a + i, out) as u32;
+                }
+                self.lines_changed();
+                return Ok(v);
+            }
+            12 => {
+                let r = (a >> 8) as usize & 31;
+                match byte {
+                    Some(v) => {
+                        self.iosb[r] = v;
+                        0
+                    }
+                    None => match r {
+                        0 => self.iosb[0] & !1,
+                        3 => self.iosb[3] & 0x1f | 0x20,
+                        _ => self.iosb[r],
+                    },
+                }
+            }
+            15 => self.io.swim(reg, now, byte),
+            20 => {
+                let r = (a >> 2) as usize & 63;
+                let v = Self::long(a, size, write, self.kiwi[r]);
+                if write.is_some() {
+                    self.kiwi[r] = v;
+                }
+                return Ok(v);
+            }
+            _ => 0,
+        };
+        self.lines_changed();
+        Ok(v as u32 * lanes)
+    }
+
+    // ---- memory -----------------------------------------------------------------------
+
+    fn map_banks(&mut self) {
+        self.map = [NOTHING; 256];
+        let start = |b: usize| self.memc[1 + b] as usize & 0xff;
+        for (b, &(size, at)) in self.banks.iter().enumerate().filter(|(_, b)| b.0 != 0) {
+            let from = start(b);
+            let others = (0..10).filter(|&o| self.banks[o].0 != 0).map(start);
+            let end = others.filter(|&s| s > from).min().unwrap_or(256).min(from + 16);
+            for u in from..end {
+                self.map[u] = (at + (u - from) * UNIT % size) as u32;
+            }
+        }
+    }
+    #[inline(always)]
+    fn ram_index(&self, addr: u32) -> Option<usize> {
+        if addr >> 30 != 0 {
+            return None;
+        }
+        let base = self.map[(addr >> 22) as usize];
+        (base != NOTHING).then_some(base as usize + (addr as usize & (UNIT - 1)))
+    }
+    #[cold]
+    fn unanswered<T>(&mut self) -> Result<T, BusError> {
+        self.pass(BUS_TIMEOUT);
+        Err(BusError)
+    }
+    /// Picture memory and its registers, in the space of slot 9.
+    fn video(&mut self, addr: u32, size: u32, write: Option<u32>) -> Result<u32, BusError> {
+        let a = addr & 0xff_ffff;
+        if a < 0x20_0000 {
+            let i = a as usize & (VRAM - 1);
+            self.pass(if write.is_some() { VRAM_WRITE } else { VRAM_READ });
+            return Ok(match write {
+                Some(v) => {
+                    put(&mut self.dafb.vram, i, size, v);
+                    0
+                }
+                None => get(&self.dafb.vram, i, size),
+            });
+        }
+        if !(0x80_0000..0x80_0400).contains(&a) {
+            return self.unanswered();
+        }
+        self.pass(DEVICE);
+        let v = Self::long(a, size, write, 0);
+        let v = match write {
+            Some(_) => {
+                self.dafb.write(a, v);
+                0
+            }
+            None => {
+                let request = self.scsi96.request(&self.io.scsi);
+                Self::long(a, size, None, self.dafb.read(a, request))
+            }
+        };
+        self.lines_changed();
+        Ok(v)
+    }
+    #[inline(never)]
+    fn slow(&mut self, addr: u32, size: u32, write: Option<u32>) -> Result<u32, BusError> {
+        match addr >> 24 {
+            0..=0x3f => {
+                self.pass(RAM_READ);
+                Ok(u32::MAX >> (32 - 8 * size)) // empty bank
+            }
+            0x40..=0x4f => {
+                self.overlay = false;
+                self.pass(ROM_READ);
+                Ok(0)
+            }
+            0x50..=0x53 => self.io(addr, size, write),
+            // Read-only: the ROM checks that a write changes nothing.
+            0x5f if addr >= 0x5fff_f000 => {
+                self.pass(DEVICE);
+                Ok(Self::long(addr, size, None, PROCESSOR_ID))
+            }
+            0xf9 => self.video(addr, size, write),
+            _ => self.unanswered(),
+        }
+    }
+}
+
+impl Bus32 for QuadraBus {
+    #[inline]
+    fn read(&mut self, addr: u32, size: u32, _fc: u8) -> Result<u32, BusError> {
+        let rom = addr >> 28 == 4;
+        if rom || self.overlay && addr < 0x4000_0000 {
+            // The first access to the ROM's own place ends the overlay.
+            self.overlay &= !rom;
+            self.pass(ROM_READ);
+            return Ok(get(&self.rom, addr as usize & (ROM_SIZE - 1), size));
+        }
+        if let Some(i) = self.ram_index(addr) {
+            self.pass(RAM_READ);
+            return Ok(get(&self.ram, i, size));
+        }
+        self.slow(addr, size, None)
+    }
+    #[inline]
+    fn write(&mut self, addr: u32, size: u32, _fc: u8, data: u32) -> Result<(), BusError> {
+        if !self.overlay {
+            if let Some(i) = self.ram_index(addr) {
+                self.pass(RAM_WRITE);
+                put(&mut self.ram, i, size, data);
+                return Ok(());
+            }
+        }
+        self.slow(addr, size, Some(data)).map(|_| ())
+    }
+    #[inline]
+    fn cacheable(&self, addr: u32) -> bool {
+        addr < 0x5000_0000 || addr >> 21 == 0xf900_0000 >> 21
+    }
+    #[inline]
+    fn cached_read(&mut self, addr: u32, size: u32) -> u32 {
+        if addr >> 28 == 4 || self.overlay && addr < 0x4000_0000 {
+            return get(&self.rom, addr as usize & (ROM_SIZE - 1), size);
+        }
+        match self.ram_index(addr) {
+            Some(i) => get(&self.ram, i, size),
+            None if addr >> 24 == 0xf9 => get(&self.dafb.vram, addr as usize & (VRAM - 1), size),
+            None => u32::MAX >> (32 - 8 * size),
+        }
+    }
+    #[inline]
+    fn cached_write(&mut self, addr: u32, size: u32, data: u32) {
+        match self.ram_index(addr) {
+            Some(i) if !self.overlay => put(&mut self.ram, i, size, data),
+            None if addr >> 24 == 0xf9 => put(&mut self.dafb.vram, addr as usize & (VRAM - 1), size, data),
+            _ => {}
+        }
+    }
+    #[inline]
+    fn line_burst(&mut self, addr: u32, write: bool) {
+        let clocks = match addr >> 28 {
+            0..=3 => RAM_LINE - write as u64,
+            4 => {
+                self.overlay = false;
+                ROM_LINE
+            }
+            _ => 4 * if write { VRAM_WRITE } else { VRAM_READ },
+        };
+        self.pass(clocks);
+    }
+    #[inline]
+    fn idle(&mut self, clocks: u32) {
+        self.pass(clocks as u64);
+    }
+    #[inline]
+    fn now(&self) -> u64 {
+        self.now
+    }
+    #[inline]
+    fn ipl(&mut self) -> u8 {
+        if self.interrupt_switch {
+            7
+        } else if self.io.scc.irq() {
+            4
+        } else if self.via2.irq() {
+            2
+        } else {
+            self.io.via1.irq() as u8
+        }
+    }
+    fn interrupt_ack(&mut self, level: u8) -> u8 {
+        if level == 7 {
+            self.interrupt_switch = false;
+        }
+        self.pass(4);
+        24 + level
+    }
+    fn reset_devices(&mut self) {
+        self.io.reset(chip_time(self.now));
+        self.via2.reset();
+        self.scsi96.reset();
+        self.sonic = Sonic::new();
+        self.overlay = true;
+        self.lines_changed();
+    }
+}

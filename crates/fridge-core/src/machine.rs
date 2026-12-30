@@ -8,7 +8,8 @@ use crate::scsi::Scsi;
 pub struct Picture<'a> {
     pub width: usize,
     pub height: usize,
-    /// Bits per pixel: 1, 2, 4 or 8.
+    /// Bits per pixel: 1, 2, 4 or 8 with a palette; 16 (five bits a colour) or
+    /// 32 (the last three bytes) without.
     pub depth: usize,
     pub row_bytes: usize,
     pub pixels: &'a [u8],
@@ -16,11 +17,44 @@ pub struct Picture<'a> {
     pub palette: &'a [[u8; 3]],
 }
 
+fn rgb555(hi: u8, lo: u8) -> [u8; 3] {
+    let v = (hi as u16) << 8 | lo as u16;
+    [10, 5, 0].map(|s| {
+        let c = (v >> s & 31) as u8;
+        c << 3 | c >> 2
+    })
+}
+
 pub const BLACK_ON_WHITE: [[u8; 3]; 2] = [[255; 3], [0; 3]];
 
 impl Picture<'_> {
+    /// One line as red, green, blue and 255.
+    pub fn rgba_line(&self, y: usize, out: &mut [[u8; 4]]) {
+        let row = &self.pixels[y * self.row_bytes..];
+        let out = &mut out[..self.width];
+        let rgba = |[r, g, b]: [u8; 3]| [r, g, b, 255];
+        match self.depth {
+            16 | 32 => {
+                for (p, v) in out.iter_mut().zip(row.chunks_exact(self.depth / 8)) {
+                    *p = rgba(if self.depth == 16 { rgb555(v[0], v[1]) } else { [v[1], v[2], v[3]] });
+                }
+            }
+            d => {
+                for (group, &b) in out.chunks_mut(8 / d).zip(row) {
+                    for (i, p) in group.iter_mut().enumerate() {
+                        *p = rgba(self.palette[(b << (i * d) >> (8 - d)) as usize]);
+                    }
+                }
+            }
+        }
+    }
     pub fn rgb(&self, x: usize, y: usize) -> [u8; 3] {
-        let b = self.pixels[y * self.row_bytes + x * self.depth / 8];
+        let i = y * self.row_bytes + x * self.depth / 8;
+        if self.depth > 8 {
+            let v = &self.pixels[i..];
+            return if self.depth == 16 { rgb555(v[0], v[1]) } else { [v[1], v[2], v[3]] };
+        }
+        let b = self.pixels[i];
         let v = b << (x * self.depth & 7) >> (8 - self.depth);
         self.palette[v as usize]
     }

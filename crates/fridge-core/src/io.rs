@@ -5,6 +5,7 @@
 
 use crate::adb::{Adb, Shift};
 use crate::asc::Asc;
+use crate::easc::Easc;
 use crate::rtc::Rtc;
 use crate::scc::Scc;
 use crate::scsi::Scsi;
@@ -39,6 +40,9 @@ pub struct Io {
     pub swim: Swim,
     pub scsi: Scsi,
     pub asc: Asc,
+    /// Takes the place of `asc` in a Quadra.
+    pub easc: Option<Easc>,
+    easc_line: bool,
     pub rtc: Rtc,
     /// Signed samples since last taken.
     pub audio: Vec<i16>,
@@ -64,6 +68,8 @@ impl Io {
             swim: Swim::new(),
             scsi: Scsi::default(),
             asc: Asc::default(),
+            easc: None,
+            easc_line: false,
             rtc: Rtc::default(),
             audio: vec![],
             edges: 0,
@@ -77,6 +83,7 @@ impl Io {
         self.swim.reset();
         self.scsi.reset();
         self.asc.reset();
+        self.easc.iter_mut().for_each(Easc::reset);
         self.adb.set_state(3, now);
         self.via_changed();
     }
@@ -123,7 +130,10 @@ impl Io {
                     self.due[SCC] = self.scc.next_event();
                 }
                 SOUND => {
-                    let s = self.asc.sample();
+                    let s = match &mut self.easc {
+                        Some(e) => e.sample((HZ / SAMPLE) as u32),
+                        None => self.asc.sample(),
+                    };
                     self.audio.push(s);
                     if self.audio.len() > 1 << 20 {
                         self.audio.clear(); // 47 seconds unread: nobody is listening
@@ -142,7 +152,8 @@ impl Io {
         self.due[VIA1] = self.via1.next_tick().saturating_mul(E);
     }
     fn asc_changed(&mut self) {
-        if self.asc.take_irq() {
+        let line = self.easc.as_ref().is_some_and(Easc::irq);
+        if self.asc.take_irq() || line & !std::mem::replace(&mut self.easc_line, line) {
             self.edges |= SOUND_IRQ;
         }
     }
@@ -204,9 +215,11 @@ impl Io {
     }
     pub fn asc(&mut self, a: u32, write: Option<u8>) -> u8 {
         let mut result = 0;
-        match write {
-            Some(v) => self.asc.write(a, v),
-            None => result = self.asc.read(a),
+        match (&mut self.easc, write) {
+            (Some(e), Some(v)) => e.write(a, v),
+            (Some(e), None) => result = e.read(a),
+            (None, Some(v)) => self.asc.write(a, v),
+            (None, None) => result = self.asc.read(a),
         }
         self.asc_changed();
         result

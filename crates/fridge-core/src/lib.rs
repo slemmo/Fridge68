@@ -2,7 +2,9 @@
 
 pub mod adb;
 pub mod asc;
+pub mod dafb;
 pub mod disk;
+pub mod easc;
 pub mod floppy;
 pub mod gcr;
 pub mod iici;
@@ -13,9 +15,11 @@ pub mod machine;
 pub mod mfm;
 pub mod model;
 pub mod plus;
+pub mod quadra800;
 pub mod rtc;
 pub mod scc;
 pub mod scsi;
+pub mod scsi96;
 pub mod se30;
 pub mod swim;
 pub mod via;
@@ -24,4 +28,5 @@ pub use iici::MacIici;
 pub use machine::Machine;
 pub use model::Model;
 pub use plus::MacPlus;
+pub use quadra800::MacQuadra800;
 pub use se30::MacSe30;

@@ -1,21 +1,23 @@
 //! The Macs that can be emulated, and how to tell their ROMs apart.
 
-use crate::{MacIici, MacPlus, MacSe30, Machine};
+use crate::{MacIici, MacPlus, MacQuadra800, MacSe30, Machine};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Model {
     Plus = 1,
     Se30 = 2,
     Iici = 3,
+    Quadra800 = 4,
 }
 
 /// Checksum, model, description.
-const ROMS: [(u32, Model, &str); 5] = [
+const ROMS: [(u32, Model, &str); 6] = [
     (0x4d1e_eee1, Model::Plus, "Mac Plus ROM version 1"),
     (0x4d1e_eae1, Model::Plus, "Mac Plus ROM version 2"),
     (0x4d1f_8172, Model::Plus, "Mac Plus ROM version 3"),
     (0x9722_1136, Model::Se30, "SE/30 ROM (also used in the IIx and IIcx)"),
     (0x368c_adfe, Model::Iici, "Mac IIci ROM"),
+    (0xf1ac_ad13, Model::Quadra800, "Quadra 800 ROM (also used in the Centris 610 and 650)"),
 ];
 
 impl Model {
@@ -36,6 +38,7 @@ impl Model {
             Self::Plus => 0x2_0000,
             Self::Se30 => 0x4_0000,
             Self::Iici => 0x8_0000,
+            Self::Quadra800 => 0x10_0000,
         }
     }
     /// Memory sizes that this Mac takes, in KB.
@@ -62,6 +65,7 @@ impl Model {
                 80 * M,
                 128 * M,
             ],
+            Self::Quadra800 => &[8 * M, 12 * M, 16 * M, 24 * M, 32 * M, 40 * M, 72 * M, 136 * M],
         }
     }
     pub fn build(self, rom: Vec<u8>, ram_size: usize) -> Result<Box<dyn Machine>, String> {
@@ -69,6 +73,7 @@ impl Model {
             Self::Plus => Box::new(MacPlus::new(rom, ram_size)?),
             Self::Se30 => Box::new(MacSe30::new(rom, ram_size)?),
             Self::Iici => Box::new(MacIici::new(rom, ram_size)?),
+            Self::Quadra800 => Box::new(MacQuadra800::new(rom, ram_size)?),
         })
     }
 }
@@ -79,8 +84,8 @@ mod tests {
 
     #[test]
     fn memory() {
-        for m in [Model::Plus, Model::Se30, Model::Iici] {
-            for kb in (512..=130 << 10).step_by(512) {
+        for m in [Model::Plus, Model::Se30, Model::Iici, Model::Quadra800] {
+            for kb in (512..=137 << 10).step_by(512) {
                 let ok = m.build(vec![0; m.rom_size()], kb << 10).is_ok();
                 assert_eq!(ok, m.ram_sizes().contains(&(kb as u32)), "{m:?} with {kb} KB");
             }

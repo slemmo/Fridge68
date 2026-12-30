@@ -2,6 +2,7 @@
 
 use fridge_core::disk::FileDisk;
 use fridge_core::floppy::Floppy;
+use fridge_core::machine::Picture;
 use fridge_core::{Machine, Model};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -96,8 +97,7 @@ struct Frame {
     depth: usize,
     row_bytes: usize,
     pixels: Vec<u8>,
-    /// Red, green, blue and opacity of each pixel value.
-    palette: Vec<[u8; 4]>,
+    palette: Vec<[u8; 3]>,
 }
 
 #[derive(Default)]
@@ -183,12 +183,16 @@ impl Session {
         let f = lock(&self.shared.frame);
         if f.number != seen {
             let (out, _) = out.as_chunks_mut::<4>();
-            for (row, bytes) in out.chunks_exact_mut(f.width.max(1)).zip(f.pixels.chunks_exact(f.row_bytes.max(1))) {
-                for (px, byte) in row.chunks_mut(8 / f.depth).zip(bytes) {
-                    for (i, p) in px.iter_mut().enumerate() {
-                        *p = f.palette[(byte << (i * f.depth) >> (8 - f.depth)) as usize];
-                    }
-                }
+            let p = Picture {
+                width: f.width,
+                height: f.height,
+                depth: f.depth,
+                row_bytes: f.row_bytes,
+                pixels: &f.pixels,
+                palette: &f.palette,
+            };
+            for (y, row) in out.chunks_exact_mut(f.width.max(1)).take(f.height).enumerate() {
+                p.rgba_line(y, row);
             }
         }
         (f.number, f.width, f.height)
@@ -409,7 +413,7 @@ impl Worker {
             f.pixels.clear();
             f.pixels.extend_from_slice(p.pixels);
             f.palette.clear();
-            f.palette.extend(p.palette.iter().map(|c| [c[0], c[1], c[2], 255]));
+            f.palette.extend(p.palette);
         }
     }
     fn publish_status(&mut self) {

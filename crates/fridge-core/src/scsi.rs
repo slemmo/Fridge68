@@ -67,6 +67,8 @@ pub struct Scsi {
     buf: Vec<u8>,
     pos: usize,
     status: u8,
+    /// Another controller holds ATN, so message bytes keep coming.
+    more_messages: bool,
     /// Set by each access that moved data, for a drive light.
     pub activity: u64,
 }
@@ -89,6 +91,7 @@ impl Default for Scsi {
             buf: vec![],
             pos: 0,
             status: 0,
+            more_messages: false,
             activity: 0,
         }
     }
@@ -273,9 +276,51 @@ impl Scsi {
             }
             Phase::Status => self.enter(Phase::MessageIn),
             Phase::MessageIn => self.bus_free(),
+            Phase::MessageOut if self.more_messages => {}
             Phase::MessageOut => self.enter(Phase::Command),
             _ => {}
         }
+    }
+
+    // ---- the bus as another controller drives it -------------------------------
+
+    /// Select a target; true if one answers. `attention` makes it ask for
+    /// messages first.
+    pub fn connect(&mut self, id: usize, attention: bool) -> bool {
+        self.bus_free();
+        if self.targets.get(id).is_none_or(|t| t.is_none()) {
+            return false;
+        }
+        self.target = id;
+        self.cmd.clear();
+        self.more_messages = false;
+        self.enter(if attention { Phase::MessageOut } else { Phase::Command });
+        true
+    }
+    pub fn connected(&self) -> bool {
+        self.phase.transfers()
+    }
+    /// The MSG, C/D and I/O lines.
+    pub fn phase_lines(&self) -> u8 {
+        self.phase.lines()
+    }
+    /// Bytes that the target will still send in a data phase.
+    pub fn data_left(&self) -> usize {
+        if self.phase == Phase::DataIn { self.buf.len() - self.pos } else { 0 }
+    }
+    /// The byte that the target has put on the bus.
+    pub fn peek(&self) -> u8 {
+        self.bus_data()
+    }
+    /// Acknowledge it.
+    pub fn accept(&mut self) {
+        self.handshake();
+    }
+    /// Send a byte; `last` ends a message.
+    pub fn send(&mut self, v: u8, last: bool) {
+        self.more_messages = !last;
+        self.odr = v;
+        self.handshake();
     }
 
     fn good(&mut self) {
