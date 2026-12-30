@@ -11,9 +11,10 @@ const USAGE: &str = "\
 usage: fridge68 --rom FILE [options]
 
 The size of the ROM decides which Mac this is: 128 KB is a Plus,
-256 KB an SE/30, 512 KB a IIci.
+256 KB an SE/30, 512 KB a IIci, 1 MB a Quadra 800.
 
-  --ram MB            1, 2, 2.5 or 4 (default 4); up to 128 in the others
+  --ram MB            1, 2, 2.5 or 4 (default 4); up to 128 in the SE/30 and
+                      IIci, 8 to 136 in the Quadra 800
   --floppy FILE       disk in the internal drive (repeat for the external one)
   --hd ID=FILE        SCSI hard disk image, opened read-only unless --write
   --write             let the Mac change the disk image files
@@ -165,8 +166,8 @@ fn main() {
         }
     }
     for (a, n) in peeks {
-        let ram = mac.ram();
-        println!("{a:06x}: {:02x?}", &ram[a.min(ram.len())..(a + n).min(ram.len())]);
+        let ram = mac.ram_at(a as u32);
+        println!("{a:06x}: {:02x?}", &ram[..n.min(ram.len())]);
     }
     if let Some(p) = wav {
         std::fs::write(&p, wav_file(&sound)).unwrap_or_else(|e| fail(format!("{p}: {e}")));

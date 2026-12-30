@@ -38,7 +38,7 @@ read:   lea     0xc0100,%a0
         dbf     %d1,2b
         addq.w  #1,(%a4)
         add.l   #0x8000,%d5
-        cmp.l   #819200,%d5
+        cmp.l   #SIZE,%d5
         bcs.s   read
         move.l  %d6,8(%a4)
         move.l  0x16a,%d0
