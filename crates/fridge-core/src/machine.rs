@@ -75,6 +75,17 @@ pub trait Machine: Send {
     fn step(&mut self);
     /// Run until the next vertical blanking.
     fn run_frame(&mut self);
+    /// Run some instructions, but stop as soon as `frames` is not `frame` any
+    /// more. True if that happened.
+    fn run_part(&mut self, frame: u64, steps: u32) -> bool {
+        for _ in 0..steps {
+            if self.frames() != frame {
+                return true;
+            }
+            self.step();
+        }
+        self.frames() != frame
+    }
     /// The programmer's switch reset button.
     fn reset(&mut self);
     /// The programmer's interrupt button.

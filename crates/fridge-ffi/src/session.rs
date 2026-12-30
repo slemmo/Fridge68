@@ -271,8 +271,10 @@ impl Worker {
                 match self.speed {
                     Speed::Exact | Speed::Accelerated => {
                         let started = Instant::now();
-                        self.mac.run_frame();
-                        if self.speed == Speed::Accelerated {
+                        if self.speed == Speed::Exact {
+                            self.mac.run_frame();
+                        } else {
+                            self.run_accelerated_frame(started + tick.mul_f64(HOST_SHARE));
                             self.adjust(started.elapsed().as_secs_f64() / tick.as_secs_f64());
                         }
                         self.after_frame();
@@ -353,6 +355,18 @@ impl Worker {
         }
     }
 
+    /// How much work a frame is only shows while it runs: a program that was
+    /// waiting for a disk may start to calculate. If the frame is not over by
+    /// `limit`, the rest of it runs at the original speed.
+    fn run_accelerated_frame(&mut self, limit: Instant) {
+        let frame = self.mac.frames();
+        while !self.mac.run_part(frame, 2000) {
+            if Instant::now() > limit {
+                self.mac.set_pace(pace::EXACT);
+                return self.mac.run_frame();
+            }
+        }
+    }
     /// Follow what the host can do. `used` is the share of its time that the
     /// last frame took.
     fn adjust(&mut self, used: f64) {
