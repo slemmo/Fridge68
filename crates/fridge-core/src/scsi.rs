@@ -56,6 +56,9 @@ pub struct Scsi {
     tcr: u8,
     irq: bool,
     dma_started: bool,
+    /// A DMA send has emptied the output register, so DRQ stays up even if the
+    /// target has moved on. The ROM waits for this after the last byte.
+    sent: bool,
 
     phase: Phase,
     target: usize,
@@ -78,6 +81,7 @@ impl Default for Scsi {
             tcr: 0,
             irq: false,
             dma_started: false,
+            sent: false,
             phase: Phase::Free,
             target: 0,
             req: false,
@@ -98,6 +102,7 @@ impl Scsi {
         (self.odr, self.icr, self.mr, self.tcr) = (0, 0, 0, 0);
         self.irq = false;
         self.dma_started = false;
+        self.sent = false;
         self.bus_free();
     }
     fn bus_free(&mut self) {
@@ -117,6 +122,10 @@ impl Scsi {
         self.phase.lines() == self.tcr & 7
     }
     fn drq(&self) -> bool {
+        self.sent || self.dma_ready()
+    }
+    /// A pseudo-DMA access now would move a byte across the bus.
+    fn dma_ready(&self) -> bool {
         self.mr & MR_DMA != 0 && self.dma_started && self.req && self.phase.transfers() && self.phase_match()
     }
     /// What is on the data lines.
@@ -133,7 +142,7 @@ impl Scsi {
     pub fn read(&mut self, reg: u8, dack: bool) -> u8 {
         if dack {
             let v = self.bus_data();
-            if self.drq() {
+            if self.dma_ready() {
                 self.handshake();
             }
             return v;
@@ -172,7 +181,8 @@ impl Scsi {
     pub fn write(&mut self, reg: u8, dack: bool, v: u8) {
         if dack {
             self.odr = v;
-            if self.drq() {
+            self.sent = self.dma_ready();
+            if self.sent {
                 self.handshake();
             }
             return;
@@ -184,12 +194,14 @@ impl Scsi {
                 self.mr = v;
                 if v & MR_DMA == 0 {
                     self.dma_started = false;
+                    self.sent = false;
                 }
             }
             3 => self.tcr = v,
             4 => {}
             _ => {
                 self.dma_started = true;
+                self.sent = false;
                 if self.mr & MR_DMA != 0 && self.req && !self.phase_match() {
                     self.irq = true;
                 }
@@ -458,8 +470,9 @@ mod tests {
             assert!(s.read(5, false) & 0x40 != 0);
             s.write(0, true, (i * 3) as u8);
         }
-        assert_eq!(s.read(5, false) & 0x58, 0x10, "phase mismatch ends the transfer");
+        assert_eq!(s.read(5, false) & 0x58, 0x50, "phase mismatch, output register empty");
         s.write(2, false, 0);
+        assert_eq!(s.read(5, false) & 0x40, 0);
         assert_eq!((get(&mut s), get(&mut s)), (0, 0));
         assert_eq!(s.read(4, false) & 0x40, 0, "bus free");
 

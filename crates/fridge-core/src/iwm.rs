@@ -7,7 +7,10 @@ use crate::floppy::Floppy;
 use crate::gcr::BIT_CLOCKS;
 
 const MS: u64 = 7834;
-const STEP_TIME: u64 = 12 * MS;
+/// Time for one step of an 800K drive. The exact figure is not published. The
+/// ROM's recalibration waits 12 ms per step, halved to 6 ms for double-sided
+/// drives, and then fails with cantStepErr if the step is not finished.
+const STEP_TIME: u64 = 5 * MS;
 const SPIN_UP: u64 = 400 * MS;
 
 #[derive(Debug, Default)]

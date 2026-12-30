@@ -59,7 +59,6 @@ pub struct PlusBus {
     quadrature: [bool; 2],
     pub mouse_button: bool,
     pub interrupt_switch: bool,
-    reset_requested: bool,
 }
 
 pub struct MacPlus {
@@ -98,7 +97,6 @@ impl MacPlus {
             quadrature: [false; 2],
             mouse_button: false,
             interrupt_switch: false,
-            reset_requested: false,
         };
         bus.due[EV_LINE] = LINE;
         bus.due[EV_SECOND] = CLOCK_HZ;
@@ -522,7 +520,6 @@ impl Bus for PlusBus {
         self.iwm.reset();
         self.scsi.reset();
         self.overlay = true;
-        self.reset_requested = true;
         self.via_changed();
     }
 }

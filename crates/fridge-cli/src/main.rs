@@ -21,6 +21,7 @@ usage: fridge68 --rom FILE [options]
                       key=CODE, keydown=CODE, keyup=CODE (Mac key codes),
                       floppy=FILE (insert into the internal drive)
   --state             print the machine state at the end
+  --peek ADDR,LEN     dump memory at the end (hexadecimal)
   --trace N           print the last N instruction addresses at the end
 ";
 
@@ -42,6 +43,7 @@ fn main() {
     let (mut rom, mut ram, mut seconds) = (None, 4.0f64, 30.0f64);
     let (mut floppies, mut disks, mut actions) = (vec![], vec![], vec![]);
     let (mut write, mut state, mut trace, mut wav) = (false, false, 0usize, None);
+    let mut peeks = vec![];
     let mut out = PathBuf::from(".");
     while let Some(a) = args.next() {
         let mut val = || args.next().unwrap_or_else(|| fail(format!("{a} needs a value\n{USAGE}")));
@@ -65,6 +67,11 @@ fn main() {
                 actions.push((t.parse::<f64>().unwrap_or_else(|_| fail("bad time in --do")), act.to_string()));
             }
             "--state" => state = true,
+            "--peek" => {
+                let v = val();
+                let mut n = v.split(',').map(|h| usize::from_str_radix(h, 16).unwrap_or_else(|_| fail("bad --peek")));
+                peeks.push((n.next().unwrap_or(0), n.next().unwrap_or(16)));
+            }
             "--trace" => trace = val().parse().unwrap_or_else(|_| fail("bad --trace")),
             "--help" | "-h" => return print!("{USAGE}"),
             _ => fail(format!("unknown option {a}\n{USAGE}")),
@@ -130,6 +137,10 @@ fn main() {
         for (i, d) in mac.bus.iwm.drives.iter().enumerate() {
             println!("drive {i}: track {} motor {} disk {}", d.track_number(), d.motor_on(), d.disk.is_some());
         }
+    }
+    for (a, n) in peeks {
+        let ram = mac.bus.ram();
+        println!("{a:06x}: {:02x?}", &ram[a.min(ram.len())..(a + n).min(ram.len())]);
     }
     if let Some(p) = wav {
         std::fs::write(&p, wav_file(&sound)).unwrap_or_else(|e| fail(format!("{p}: {e}")));
