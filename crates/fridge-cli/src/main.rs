@@ -4,7 +4,7 @@
 use fridge_core::disk::FileDisk;
 use fridge_core::floppy::Floppy;
 use fridge_core::machine::{Machine, Picture};
-use fridge_core::{MacIici, MacPlus, MacSe30};
+use fridge_core::Model;
 use std::path::{Path, PathBuf};
 
 const USAGE: &str = "\
@@ -85,12 +85,8 @@ fn main() {
     }
     let rom = load(&rom.unwrap_or_else(|| fail(USAGE)));
     let ram = (ram * 1048576.0) as usize;
-    let mac: Result<Box<dyn Machine>, String> = match rom.len() {
-        0x8_0000 => MacIici::new(rom, ram).map(|m| Box::new(m) as _),
-        0x4_0000 => MacSe30::new(rom, ram).map(|m| Box::new(m) as _),
-        _ => MacPlus::new(rom, ram).map(|m| Box::new(m) as _),
-    };
-    let mut mac = mac.unwrap_or_else(|e| fail(e));
+    let (model, _) = Model::of_rom(&rom).unwrap_or_else(|e| fail(e));
+    let mut mac = model.build(rom, ram).unwrap_or_else(|e| fail(e));
     let mac = &mut *mac;
     let clock_hz = mac.clock_hz();
     for (i, f) in floppies.iter().take(2).enumerate() {

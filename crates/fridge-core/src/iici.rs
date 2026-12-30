@@ -275,6 +275,12 @@ impl Machine for MacIici {
     fn powered_off(&self) -> bool {
         self.bus.powered_off
     }
+    fn interrupt(&mut self, down: bool) {
+        self.bus.interrupt_switch = down;
+    }
+    fn halted(&self) -> bool {
+        self.cpu.is_halted()
+    }
 
     fn picture(&self) -> Picture<'_> {
         Picture {

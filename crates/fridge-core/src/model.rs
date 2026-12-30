@@ -1,0 +1,97 @@
+//! The Macs that can be emulated, and how to tell their ROMs apart.
+
+use crate::{MacIici, MacPlus, MacSe30, Machine};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Model {
+    Plus = 1,
+    Se30 = 2,
+    Iici = 3,
+}
+
+/// Checksum, model, description.
+const ROMS: [(u32, Model, &str); 5] = [
+    (0x4d1e_eee1, Model::Plus, "Mac Plus ROM version 1"),
+    (0x4d1e_eae1, Model::Plus, "Mac Plus ROM version 2"),
+    (0x4d1f_8172, Model::Plus, "Mac Plus ROM version 3"),
+    (0x9722_1136, Model::Se30, "SE/30 ROM (also used in the IIx and IIcx)"),
+    (0x368c_adfe, Model::Iici, "Mac IIci ROM"),
+];
+
+impl Model {
+    /// Which Mac a ROM is for, after checking its built-in checksum.
+    pub fn of_rom(rom: &[u8]) -> Result<(Self, &'static str), String> {
+        let stored = rom.first_chunk().map_or(0, |b| u32::from_be_bytes(*b));
+        let Some(&(_, model, name)) = ROMS.iter().find(|r| r.0 == stored) else {
+            return Err("This is not a ROM of a Mac that Fridge68 can emulate yet.".into());
+        };
+        let sum = rom[4..].chunks_exact(2).fold(0u32, |s, w| s.wrapping_add(u16::from_be_bytes([w[0], w[1]]) as u32));
+        if sum != stored || rom.len() != model.rom_size() {
+            return Err(format!("{name}, but the file is damaged."));
+        }
+        Ok((model, name))
+    }
+    fn rom_size(self) -> usize {
+        match self {
+            Self::Plus => 0x2_0000,
+            Self::Se30 => 0x4_0000,
+            Self::Iici => 0x8_0000,
+        }
+    }
+    /// Memory sizes that this Mac takes, in KB.
+    pub fn ram_sizes(self) -> &'static [u32] {
+        const M: u32 = 1024;
+        match self {
+            Self::Plus => &[M, 2 * M, 2560, 4 * M],
+            Self::Se30 => {
+                &[M, 2 * M, 4 * M, 5 * M, 8 * M, 16 * M, 17 * M, 20 * M, 32 * M, 64 * M, 68 * M, 80 * M, 128 * M]
+            }
+            Self::Iici => &[
+                M,
+                2 * M,
+                4 * M,
+                5 * M,
+                8 * M,
+                16 * M,
+                17 * M,
+                20 * M,
+                32 * M,
+                64 * M,
+                65 * M,
+                68 * M,
+                80 * M,
+                128 * M,
+            ],
+        }
+    }
+    pub fn build(self, rom: Vec<u8>, ram_size: usize) -> Result<Box<dyn Machine>, String> {
+        Ok(match self {
+            Self::Plus => Box::new(MacPlus::new(rom, ram_size)?),
+            Self::Se30 => Box::new(MacSe30::new(rom, ram_size)?),
+            Self::Iici => Box::new(MacIici::new(rom, ram_size)?),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn memory() {
+        for m in [Model::Plus, Model::Se30, Model::Iici] {
+            for kb in (512..=130 << 10).step_by(512) {
+                let ok = m.build(vec![0; m.rom_size()], kb << 10).is_ok();
+                assert_eq!(ok, m.ram_sizes().contains(&(kb as u32)), "{m:?} with {kb} KB");
+            }
+        }
+    }
+    #[test]
+    fn roms() {
+        assert!(Model::of_rom(&[]).unwrap_err().contains("not a ROM"));
+        assert!(Model::of_rom(&[0; 0x20000]).unwrap_err().contains("not a ROM"));
+        let mut r = vec![0; 0x20000];
+        r[..4].copy_from_slice(&[0x4d, 0x1f, 0x81, 0x72]);
+        assert!(Model::of_rom(&r).unwrap_err().contains("damaged"));
+    }
+}

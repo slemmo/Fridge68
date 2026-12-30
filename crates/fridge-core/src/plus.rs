@@ -179,6 +179,12 @@ impl Machine for MacPlus {
     fn reset(&mut self) {
         MacPlus::reset(self);
     }
+    fn interrupt(&mut self, down: bool) {
+        self.bus.interrupt_switch = down;
+    }
+    fn halted(&self) -> bool {
+        self.cpu.is_halted()
+    }
 
     fn picture(&self) -> Picture<'_> {
         Picture {

@@ -11,6 +11,7 @@ pub mod iwm;
 pub mod keyboard;
 pub mod machine;
 pub mod mfm;
+pub mod model;
 pub mod plus;
 pub mod rtc;
 pub mod scc;
@@ -21,5 +22,6 @@ pub mod via;
 
 pub use iici::MacIici;
 pub use machine::Machine;
+pub use model::Model;
 pub use plus::MacPlus;
 pub use se30::MacSe30;

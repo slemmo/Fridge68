@@ -41,6 +41,10 @@ pub trait Machine: Send {
     fn run_frame(&mut self);
     /// The programmer's switch reset button.
     fn reset(&mut self);
+    /// The programmer's interrupt button.
+    fn interrupt(&mut self, down: bool);
+    /// The processor has given up after a fault inside a fault.
+    fn halted(&self) -> bool;
     /// The Mac has switched itself off.
     fn powered_off(&self) -> bool {
         false
