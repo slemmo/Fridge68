@@ -1,4 +1,8 @@
-//! Motorola 68030 with its memory management unit, caches and a 68882.
+//! Motorola 68030 with its memory management unit, caches and a 68882, and the
+//! 68040, which has all of that on the chip.
+//!
+//! One `Cpu` serves both, chosen at compile time by its number. What only the
+//! 68040 has is in `m040.rs`. What follows is about the 68030.
 //!
 //! Results are exact. Timing is a model: bus cycles take the time the machine
 //! gives them, caches hit and miss as on the chip, and internal work uses the
@@ -10,9 +14,11 @@
 
 mod exec;
 mod fpu;
+mod m040;
 mod mmu;
 
 pub use fpu::Fpu;
+pub use m040::{Mmu040, Mode};
 pub use mmu::Mmu;
 
 use crate::fc;
@@ -31,6 +37,18 @@ pub trait Bus32 {
         None
     }
     fn idle(&mut self, clocks: u32);
+    /// The 68040's caches hold no data of their own: a hit reads and writes
+    /// memory with these two, which take no time.
+    fn cached_read(&mut self, addr: u32, size: u32) -> u32 {
+        self.read(addr, size, 5).unwrap_or(0)
+    }
+    fn cached_write(&mut self, addr: u32, size: u32, data: u32) {
+        let _ = self.write(addr, size, 5, data);
+    }
+    /// The time to fill or write back a line of 16 bytes.
+    fn line_burst(&mut self, _addr: u32, _write: bool) {
+        self.idle(5);
+    }
     /// Clocks since power-on.
     fn now(&self) -> u64;
     /// Interrupt level on the IPL lines, 0 to 7.
@@ -60,6 +78,8 @@ enum Why {
     Trap(u8),
     /// Odd program counter.
     Address(u32),
+    /// For the 68040's floating-point software: vector, operand address.
+    Software(u8, Option<u32>),
     Fault(Fault),
 }
 #[derive(Clone, Copy, Debug, Default)]
@@ -70,6 +90,8 @@ struct Fault {
     write: bool,
     locked: bool,
     fetch: bool,
+    /// The memory management unit refused, not the bus.
+    atc: bool,
     data: u32,
 }
 
@@ -121,8 +143,12 @@ struct Line {
 /// No long word starts here, so this never matches a fetch address.
 const NOWHERE: u32 = 1;
 
+/// `G` is 30 for the 68030 and 40 for the 68040.
+pub type M68030 = Cpu<30>;
+pub type M68040 = Cpu<40>;
+
 #[derive(Clone, Debug)]
-pub struct M68030 {
+pub struct Cpu<const G: u32> {
     pub d: [u32; 8],
     /// A7 is the active stack pointer.
     pub a: [u32; 8],
@@ -146,6 +172,8 @@ pub struct M68030 {
     pub cacr: u32,
     pub caar: u32,
     pub mmu: Mmu,
+    /// Everything only the 68040 has.
+    pub m040: Mmu040,
     pub fpu: Fpu,
 
     icache: [Line; 16],
@@ -153,6 +181,8 @@ pub struct M68030 {
     /// The long word instruction words are being taken from.
     hold_addr: u32,
     hold: u32,
+    /// Address of the last floating-point operand in memory.
+    operand: u32,
     /// Internal clocks that run beside the last bus cycle.
     overlap: u32,
 
@@ -177,13 +207,15 @@ pub struct M68030 {
     pub instructions: u64,
 }
 
-impl Default for M68030 {
+impl<const G: u32> Default for Cpu<G> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl M68030 {
+impl<const G: u32> Cpu<G> {
+    pub(crate) const M040: bool = G == 40;
+
     pub fn new() -> Self {
         Self {
             d: [0; 8],
@@ -205,11 +237,13 @@ impl M68030 {
             cacr: 0,
             caar: 0,
             mmu: Mmu::default(),
+            m040: Mmu040::default(),
             fpu: Fpu::default(),
             icache: Default::default(),
             dcache: Default::default(),
             hold_addr: NOWHERE,
             hold: 0,
+            operand: 0,
             overlap: 0,
             why: Why::None,
             undo: Default::default(),
@@ -310,9 +344,22 @@ impl M68030 {
 
     // ---- time -------------------------------------------------------------------
 
-    /// `n` clocks of internal work.
+    /// `n` clocks of internal work on the 68030.
     #[inline(always)]
     fn clk<B: Bus32>(&mut self, bus: &mut B, n: u32) {
+        if !Self::M040 {
+            self.work(bus, n);
+        }
+    }
+    /// `n` clocks beyond the one that the 68040 needs for any instruction.
+    #[inline(always)]
+    fn clk4<B: Bus32>(&mut self, bus: &mut B, n: u32) {
+        if Self::M040 {
+            self.work(bus, n);
+        }
+    }
+    #[inline(always)]
+    fn work<B: Bus32>(&mut self, bus: &mut B, n: u32) {
         let hidden = n.min(self.overlap);
         self.overlap -= hidden;
         if n != hidden {
@@ -331,6 +378,9 @@ impl M68030 {
     /// Part of an access, inside one long word.
     #[inline(always)]
     fn read_part<B: Bus32>(&mut self, bus: &mut B, a: u32, f: u8, sz: u32, locked: bool) -> R<u32> {
+        if Self::M040 {
+            return self.read4(bus, a, f, sz, locked);
+        }
         let cached = self.cacr & 0x100 != 0 && !locked;
         let (i, w) = ((a >> 4 & 15) as usize, a >> 2 & 3);
         let tag = a & !0xff | f as u32;
@@ -340,7 +390,7 @@ impl M68030 {
                 return Ok(l.data[w as usize] >> (8 * (4 - sz - (a & 3))) & mask(sz));
             }
         }
-        let bad = Fault { addr: a, fc: f, size: sz as u8, write: false, locked, fetch: false, data: 0 };
+        let bad = Fault { addr: a, fc: f, size: sz as u8, write: false, locked, fetch: false, atc: false, data: 0 };
         // A read that locks the bus must be allowed to write as well.
         let Ok((p, ci)) = self.translate(bus, a, f, locked) else { return self.fault(bad) };
         if cached && !ci && self.cacr & 0x200 == 0 && bus.cacheable(p) {
@@ -367,7 +417,10 @@ impl M68030 {
     }
     #[inline(always)]
     fn write_part<B: Bus32>(&mut self, bus: &mut B, a: u32, f: u8, sz: u32, v: u32, locked: bool) -> R<()> {
-        let bad = Fault { addr: a, fc: f, size: sz as u8, write: true, locked, fetch: false, data: v };
+        if Self::M040 {
+            return self.write4(bus, a, f, sz, v, locked);
+        }
+        let bad = Fault { addr: a, fc: f, size: sz as u8, write: true, locked, fetch: false, atc: false, data: v };
         let Ok((p, ci)) = self.translate(bus, a, f, true) else { return self.fault(bad) };
         let before = bus.now();
         let done = bus.write(p, sz, f, v);
@@ -472,6 +525,9 @@ impl M68030 {
     }
     #[inline(always)]
     fn refill<B: Bus32>(&mut self, bus: &mut B, a: u32) -> R<()> {
+        if Self::M040 {
+            return self.refill4(bus, a);
+        }
         let (i, w) = ((a >> 4 & 15) as usize, a >> 2 & 3);
         let tag = a & !0xff | self.s as u32;
         let on = self.cacr & 1 != 0;
@@ -491,7 +547,7 @@ impl M68030 {
             return Err(Abort);
         }
         let f = self.fcp();
-        let bad = Fault { addr: a, fc: f, size: 2, write: false, locked: false, fetch: true, data: 0 };
+        let bad = Fault { addr: a, fc: f, size: 2, write: false, locked: false, fetch: true, atc: false, data: 0 };
         let Ok((p, ci)) = self.translate(bus, a, f, false) else { return self.fault(bad) };
         let before = bus.now();
         let (i, w) = ((a >> 4 & 15) as usize, a >> 2 & 3);
@@ -528,6 +584,11 @@ impl M68030 {
         self.changed_flow = true;
     }
     fn set_cacr(&mut self, v: u32) {
+        if Self::M040 {
+            self.cacr = v & 0x8000_8000;
+            self.hold_addr = NOWHERE;
+            return;
+        }
         for (cache, v) in [(&mut self.icache, v), (&mut self.dcache, v >> 8)] {
             if v & 8 != 0 {
                 cache.iter_mut().for_each(|l| l.valid = 0);
@@ -569,6 +630,7 @@ impl M68030 {
         self.set_mode(true, self.m);
         (self.t0, self.t1) = (false, false);
         self.clk(bus, 8);
+        self.clk4(bus, 8);
         for &(sz, v) in extra {
             self.push_raw(bus, sz, v)?;
         }
@@ -602,6 +664,10 @@ impl M68030 {
                 Why::Before(v) => self.exception(bus, v, 0, self.start, &[]),
                 Why::Trap(v) => self.exception(bus, v, 0, self.pc, &[]),
                 Why::After(v) => self.exception(bus, v, 2, self.pc, &[(4, self.start)]),
+                Why::Software(11, a) => self.exception(bus, 11, 2, self.pc, &[(4, a.unwrap_or(0))]),
+                Why::Software(v, None) => self.exception(bus, v, 0, self.start, &[]),
+                Why::Software(v, Some(a)) => self.exception(bus, v, 3, self.pc, &[(4, a)]),
+                Why::Address(a) if Self::M040 => self.exception(bus, 3, 2, self.start, &[(4, a & !1)]),
                 Why::Address(a) => {
                     let ssw = 0x5000 | self.fcp() as u32; // stage B faulted
                     self.exception(bus, 3, 0xb, a, &Self::long_frame(ssw, a, 0, a, 0))
@@ -640,6 +706,9 @@ impl M68030 {
         x
     }
     fn bus_fault<B: Bus32>(&mut self, bus: &mut B, f: Fault) -> R<()> {
+        if Self::M040 {
+            return self.access_error(bus, f);
+        }
         let mut ssw = f.fc as u32;
         if f.fetch {
             ssw |= 0x5000;
@@ -667,6 +736,7 @@ impl M68030 {
         self.set_mode(true, master);
         (self.t0, self.t1) = (false, false);
         self.clk(bus, 14);
+        self.clk4(bus, 10);
         let pc = self.pc;
         let mut frame = |s: &mut Self, sr: u16, format: u32| -> R<()> {
             s.push_raw(bus, 2, format << 12 | (vector as u32) << 2)?;
@@ -704,6 +774,7 @@ impl M68030 {
             return;
         }
         self.instructions += 1;
+        self.clk4(bus, 1);
         self.start = self.pc;
         self.f_start = self.f;
         self.undo_n = 0;
@@ -756,15 +827,20 @@ impl M68030 {
             let size = match word >> 12 {
                 0 | 1 => 8,
                 2 => 12,
-                9 => 20,
-                0xa => 32,
-                0xb => 92,
+                3 if Self::M040 => 12,
+                7 if Self::M040 => 60,
+                9 if !Self::M040 => 20,
+                0xa if !Self::M040 => 32,
+                0xb if !Self::M040 => 92,
                 _ => {
                     self.why = Why::Before(14);
                     return Err(Abort);
                 }
             };
             let mut replay = None;
+            if size == 60 {
+                replay = self.resume4(bus, sp)?;
+            }
             if size == 92 {
                 let ssw = self.rd(bus, sp.wrapping_add(0xa), f, 2)?;
                 let token = self.rd(bus, sp.wrapping_add(0x3c), f, 4)?;
@@ -782,6 +858,7 @@ impl M68030 {
             self.a[7] = sp.wrapping_add(size);
             self.set_sr(sr as u16);
             self.clk(bus, 10);
+            self.clk4(bus, 12);
             if word >> 12 == 1 {
                 // The throwaway frame: the real one is on the other stack.
                 continue;

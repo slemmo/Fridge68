@@ -1,8 +1,9 @@
-//! Runs the 68030 and 68882 against github.com/pappadf/m68k-test (MIT).
+//! Runs the 68030 with a 68882, and the 68040, against github.com/pappadf/m68k-test (MIT).
 //! `scripts/get-vectors.sh` fetches it, or set FRIDGE_M68K_TEST to a checkout.
 //! FRIDGE_ONLY=add picks files whose names start with that.
 
 use fridge_cpu::float80::X;
+use fridge_cpu::m68030::Cpu;
 use fridge_cpu::{Bus32, BusError, M68030};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -125,7 +126,7 @@ impl Bus32 for Ram {
 }
 
 /// All state by the names the vectors use.
-fn state(c: &M68030, bus: &Ram) -> BTreeMap<String, u128> {
+fn state<const G: u32>(c: &Cpu<G>, bus: &Ram) -> BTreeMap<String, u128> {
     let mut m = BTreeMap::new();
     let mut put = |k: &str, v: u128| m.insert(k.to_string(), v);
     put("pc", c.pc as u128);
@@ -182,10 +183,17 @@ fn flat(j: &J) -> BTreeMap<String, u128> {
 
 #[test]
 fn m68030_vectors() {
+    vectors::<30>("68030");
+}
+#[test]
+fn m68040_vectors() {
+    vectors::<40>("68040");
+}
+fn vectors<const G: u32>(chip: &str) {
     let root = std::env::var("FRIDGE_M68K_TEST").map(PathBuf::from).unwrap_or_else(|_| {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../vectors/m68k-test")
     });
-    let Ok(dir) = std::fs::read_dir(root.join("vectors/smoke/68030")) else {
+    let Ok(dir) = std::fs::read_dir(root.join("vectors/smoke").join(chip)) else {
         eprintln!("no vectors in {root:?}, skipping");
         return;
     };
@@ -211,7 +219,8 @@ fn m68030_vectors() {
             // Everything a vector does not mention is random, so that touching
             // it is noticed.
             for _ in 0..8 {
-                let mut c = M68030::new();
+                let mut c = Cpu::<G>::new();
+                c.fpu.leave_to_software = true;
                 let init = v.get("initial").unwrap();
                 let set = flat(init);
                 let get = |k: &str, d: u64| set.get(k).copied().unwrap_or(d as u128) as u32;
@@ -284,7 +293,7 @@ fn m68030_vectors() {
                 );
                 if !bad.is_empty() {
                     failed += 1;
-                    if failed < 60 {
+                    if failed < 400 {
                         println!("{} ({}):", v.get("name").unwrap().str(), v.get("asm").unwrap().str());
                         println!("    {}", bad.join("; "));
                     }
@@ -295,7 +304,7 @@ fn m68030_vectors() {
         }
     }
     println!("{passed} passed, {failed} failed");
-    assert_eq!(failed, 0);
+    assert_eq!(failed, 0, "{chip}");
 }
 
 /// Pages of 4 KB, two levels. Page 5 is missing until the bus error handler
@@ -357,4 +366,61 @@ fn restarts_after_page_faults() {
     assert_eq!(bus.0[0x4ffe..0x5000], [0x11; 2]);
     assert_eq!(long(0x5000), 0x1112_5555);
     assert_eq!(&bus.0[0x800..0x802], &[0, 4]);
+}
+
+/// The same on the 68040, with copy-back caches on, and MOVE16.
+#[test]
+fn m68040_restarts_after_page_faults() {
+    let mut ram = vec![0u8; 0x10000];
+    let mut long = |a: usize, v: u32| ram[a..a + 4].copy_from_slice(&v.to_be_bytes());
+    long(0, 0xf000);
+    long(4, 0x1000);
+    long(8, 0x1800);
+    long(0x2000, 0x2202); // root
+    long(0x2200, 0x3002); // pointers
+    for i in 0..16 {
+        long(0x3000 + 4 * i, if i == 5 { 0 } else { (i as u32) << 12 | 0x21 });
+    }
+    for i in 0..8 {
+        long(0x4ff0 + 4 * i, 0x1111_1111 * (i as u32 + 1));
+    }
+    let code: &[u16] = &[
+        0x203c, 0x8000, 0x8000, 0x4e7b, 0x0002, // cacr
+        0x203c, 0, 0x2000, 0x4e7b, 0x0807, // srp
+        0x203c, 0, 0x8000, 0x4e7b, 0x0003, // tc
+        0x41f8, 0x4ff8, 0x43f8, 0x6000, // lea $4ff8.w,a0; lea $6000.w,a1
+        0x22d8, 0x22d8, 0x22d8, // move.l (a0)+,(a1)+ three times
+        0x42b8, 0x3014, 0xf518, // clr.l $3014.w; pflusha
+        0x4cf8, 0x0fff, 0x4ff0, // movem.l $4ff0.w,d0-d7/a0-a3
+        0x42b8, 0x3014, 0xf518, 0x47f8, 0x4ffe, // lea $4ffe.w,a3
+        0x26c0, // move.l d0,(a3)+
+        0x42b8, 0x3014, 0xf518, 0x5278, 0x5000, // addq.w #1,$5000.w
+        0x42b8, 0x3014, 0xf518, 0x41f8, 0x4ff4, 0x43f8, 0x5023, // lea $4ff4.w,a0; lea $5023.w,a1
+        0xf620, 0x9000, // move16 (a0)+,(a1)+
+        0x4e72, 0x2700,
+    ];
+    for (i, w) in code.iter().enumerate() {
+        ram[0x1000 + 2 * i..][..2].copy_from_slice(&w.to_be_bytes());
+    }
+    for (i, w) in [0x5278u16, 0x0800, 0x21fc, 0, 0x5021, 0x3014, 0x4e73].iter().enumerate() {
+        ram[0x1800 + 2 * i..][..2].copy_from_slice(&w.to_be_bytes());
+    }
+    let mut bus = Ram(ram, 0, 0);
+    let mut c = Cpu::<40>::new();
+    c.reset(&mut bus);
+    for _ in 0..200 {
+        c.step(&mut bus);
+    }
+    assert!(c.is_stopped() && c.pc == 0x1000 + 2 * code.len() as u32, "stopped at {:x}", c.pc);
+    let long = |a: usize| u32::from_be_bytes(bus.0[a..a + 4].try_into().unwrap());
+    assert_eq!([long(0x6000), long(0x6004), long(0x6008), long(0x600c)], [0x3333_3333, 0x4444_4444, 0x5555_5555, 0]);
+    assert_eq!(c.d, std::array::from_fn(|i| 0x1111_1111 * (i as u32 + 1)));
+    assert_eq!((c.a[0], c.a[1], c.a[3]), (0x5004, 0x5033, 0x5002));
+    assert_eq!(long(0x5000), 0x1112_5555);
+    for i in 0..4 {
+        assert_eq!(long(0x5020 + 4 * i), long(0x4ff0 + 4 * i));
+    }
+    assert_eq!(&bus.0[0x800..0x802], &[0, 5]);
+    // Used and modified are marked in the tables.
+    assert_eq!((long(0x2000), long(0x3014), long(0x3010)), (0x220a, 0x5039, 0x4039));
 }

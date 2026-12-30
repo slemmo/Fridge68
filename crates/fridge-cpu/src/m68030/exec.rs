@@ -1,6 +1,6 @@
 //! Integer instructions of the 68030.
 
-use super::{mask, msb, Abort, Bus32, Ea, Flags, Why, M68030, R};
+use super::{mask, msb, Abort, Bus32, Ea, Flags, Why, Cpu, R};
 
 /// Sets of addressing modes: bits 0..6 for modes 0..6, then 7.0 to 7.4.
 pub(super) const ALL: u32 = 0xfff;
@@ -28,7 +28,7 @@ fn sext(v: u32, sz: u32) -> u32 {
     ((v << k) as i32 >> k) as u32
 }
 
-impl M68030 {
+impl<const G: u32> Cpu<G> {
     #[cold]
     pub(super) fn trap<T>(&mut self, why: Why) -> R<T> {
         self.why = why;
@@ -109,9 +109,11 @@ impl M68030 {
         let x = if w & 0x800 != 0 { x } else { x as i16 as u32 } << (w >> 9 & 3);
         if w & 0x100 == 0 {
             self.clk(bus, 4);
+            self.clk4(bus, 2);
             return Ok(base.wrapping_add(x).wrapping_add(w as i8 as u32));
         }
         self.clk(bus, 6);
+        self.clk4(bus, 6);
         let mut at = if w & 0x80 != 0 { 0 } else { base };
         let x = if w & 0x40 != 0 { 0 } else { x };
         at = at.wrapping_add(match w >> 4 & 3 {
@@ -129,6 +131,7 @@ impl M68030 {
             _ => 0,
         };
         self.clk(bus, 4);
+        self.clk4(bus, 4);
         let f = self.fcd();
         Ok(if select & 4 == 0 {
             self.rd(bus, at.wrapping_add(x), f, 4)?.wrapping_add(outer)
@@ -364,7 +367,8 @@ impl M68030 {
             0xb => self.lineb(bus, op),
             0xe => self.linee(bus, op),
             _ => match op >> 9 & 7 {
-                0 => self.op_mmu(bus, op),
+                2 | 3 if Self::M040 => self.line_f4(bus, op),
+                0 if !Self::M040 => self.op_mmu(bus, op),
                 1 => self.op_fpu(bus, op),
                 _ => self.trap(Why::Before(11)),
             },
@@ -745,6 +749,7 @@ impl M68030 {
             0x3a => {
                 let to = self.address(bus, op, CONTROL)?;
                 self.clk(bus, 2);
+                self.clk4(bus, 2);
                 self.push(bus, 4, self.pc)?;
                 self.jump(to);
                 Ok(())
@@ -752,6 +757,7 @@ impl M68030 {
             0x3b => {
                 let to = self.address(bus, op, CONTROL)?;
                 self.clk(bus, 2);
+                self.clk4(bus, 2);
                 self.jump(to);
                 Ok(())
             }
@@ -770,6 +776,7 @@ impl M68030 {
         let to_regs = op & 0x400 != 0;
         self.need(op, if to_regs { CONTROL | 8 } else { CONTROL_ALT | 0x10 })?;
         let list = self.fetch(bus)?;
+        self.clk4(bus, 1 + list.count_ones());
         let (mode, r) = (op >> 3 & 7, op as usize & 7);
         if mode == 4 {
             self.clk(bus, 4);
@@ -817,6 +824,7 @@ impl M68030 {
         let ea = self.ea(bus, op, 4)?;
         let s = self.load(bus, ea, 4)?;
         self.clk(bus, 44);
+        self.clk4(bus, 19);
         let (l, h) = ((w >> 12) as usize & 7, w as usize & 7);
         let signed = w & 0x800 != 0;
         let r = if signed {
@@ -852,6 +860,7 @@ impl M68030 {
             return self.trap(Why::After(5));
         }
         self.clk(bus, if signed { 90 } else { 78 });
+        self.clk4(bus, 43);
         let (quo, rem) = if signed {
             let d = if wide { ((self.d[r] as u64) << 32 | self.d[q] as u64) as i64 } else { self.d[q] as i32 as i64 };
             let s = s as i32 as i64;
@@ -914,6 +923,7 @@ impl M68030 {
             0x31 => {
                 self.clk(bus, 2);
                 self.overlap = 0; // waits for the bus to be idle
+                self.clk4(bus, 7);
                 self.changed_flow = true;
                 Ok(())
             }
@@ -933,6 +943,7 @@ impl M68030 {
             0x34 => {
                 let d = self.fetch(bus)? as i16 as u32;
                 self.clk(bus, 7);
+                self.clk4(bus, 4);
                 let to = self.pop(bus, 4)?;
                 self.a[7] = self.a[7].wrapping_add(d);
                 self.jump(to);
@@ -940,6 +951,7 @@ impl M68030 {
             }
             0x35 => {
                 self.clk(bus, 7);
+                self.clk4(bus, 4);
                 let to = self.pop(bus, 4)?;
                 self.jump(to);
                 Ok(())
@@ -971,6 +983,8 @@ impl M68030 {
             0 => self.sfc as u32,
             1 => self.dfc as u32,
             2 => self.cacr,
+            3..=7 | 0x805..=0x807 if Self::M040 => *self.m040.register(w & 0xfff),
+            0x802 if Self::M040 => return self.trap(Why::Before(4)),
             0x800 => sp[0],
             0x801 => self.vbr,
             0x802 => self.caar,
@@ -986,6 +1000,7 @@ impl M68030 {
             0 => self.sfc = v as u8 & 7,
             1 => self.dfc = v as u8 & 7,
             2 => self.set_cacr(v),
+            n @ (3..=7 | 0x805..=0x807) if Self::M040 => self.set_mmu4(n, v),
             0x800 => self.usp = v,
             0x801 => self.vbr = v,
             0x802 => self.caar = v,
@@ -1044,6 +1059,7 @@ impl M68030 {
     #[inline(always)]
     pub(super) fn dbcc<B: Bus32>(&mut self, bus: &mut B, r: usize, done: bool, to: u32) -> R<()> {
         self.clk(bus, 6);
+        self.clk4(bus, 2);
         if done {
             return Ok(());
         }
@@ -1068,14 +1084,19 @@ impl M68030 {
         match op >> 8 & 15 {
             1 => {
                 self.clk(bus, 6);
+                self.clk4(bus, 1);
                 self.push(bus, 4, self.pc)?;
                 self.jump(to);
             }
             cc if self.cond(cc) => {
                 self.clk(bus, 6);
+                self.clk4(bus, 1);
                 self.jump(to);
             }
-            _ => self.clk(bus, 4),
+            _ => {
+                self.clk(bus, 4);
+                self.clk4(bus, 2);
+            }
         }
         Ok(())
     }
@@ -1090,6 +1111,7 @@ impl M68030 {
             let signed = op & 0x100 != 0;
             if and {
                 self.clk(bus, 28);
+                self.clk4(bus, 15);
                 let v = if signed {
                     (s as i16 as i32).wrapping_mul(self.d[dn] as i16 as i32) as u32
                 } else {
@@ -1177,6 +1199,7 @@ impl M68030 {
             return self.trap(Why::After(5));
         }
         self.clk(bus, if signed { 56 } else { 44 });
+        self.clk4(bus, 26);
         let d = self.d[dn];
         let (q, r, over) = if signed {
             let (d, s) = (d as i32 as i64, s as i16 as i64);
@@ -1288,6 +1311,7 @@ impl M68030 {
         let n = op >> 9 & 7;
         let count = if op & 0x20 != 0 {
             self.clk(bus, 2);
+            self.clk4(bus, 1);
             self.d[n as usize] & 63
         } else if n == 0 {
             8
@@ -1302,6 +1326,7 @@ impl M68030 {
                 _ => 4,
             },
         );
+        self.clk4(bus, 1);
         let v = self.shift(kind, left, sz, self.d[r], count);
         self.set_d(r, sz, v);
         Ok(())
@@ -1312,8 +1337,9 @@ impl M68030 {
         let set = if matches!(kind, 0 | 1 | 3 | 5) { CONTROL } else { CONTROL_ALT };
         self.need(op, set | 1)?;
         let w = self.fetch(bus)?;
+        self.clk4(bus, 6);
         let dn = (w >> 12) as usize & 7;
-        let offset = if w & 0x800 != 0 { self.d[w as usize >> 6 & 7] as i32 } else { (w >> 6 & 31) as i32 };
+        let mut offset = if w & 0x800 != 0 { self.d[w as usize >> 6 & 7] as i32 } else { (w >> 6 & 31) as i32 };
         let width = (if w & 0x20 != 0 { self.d[w as usize & 7] } else { w }).wrapping_sub(1) & 31;
         let width = width + 1;
         let ones = u32::MAX >> (32 - width);
@@ -1321,6 +1347,9 @@ impl M68030 {
         // The field, right-aligned, wherever it is.
         let (field, place) = if op & 0x38 == 0 {
             self.clk(bus, 8);
+            if Self::M040 {
+                offset &= 31;
+            }
             let up = self.d[r].rotate_left(offset as u32 & 31);
             (up >> (32 - width), None)
         } else {

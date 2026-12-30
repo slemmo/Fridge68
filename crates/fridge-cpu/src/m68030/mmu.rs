@@ -1,6 +1,6 @@
 //! The 68030's memory management unit.
 
-use super::{Bus32, Ea, Why, M68030, R};
+use super::{Bus32, Ea, Why, Cpu, R};
 use super::Abort;
 use crate::fc;
 
@@ -88,7 +88,7 @@ struct Walk {
     inhibit: bool,
 }
 
-impl M68030 {
+impl<const G: u32> Cpu<G> {
     /// Logical to physical. The flag says the caches must not keep the data.
     #[inline(always)]
     pub(super) fn translate<B: Bus32>(&mut self, bus: &mut B, addr: u32, f: u8, write: bool) -> Result<(u32, bool), ()> {
@@ -436,6 +436,9 @@ impl M68030 {
 
     /// For a debugger: the physical address, or None. Changes nothing.
     pub fn peek_translation<B: Bus32>(&mut self, bus: &mut B, addr: u32) -> Option<u32> {
+        if Self::M040 {
+            return self.peek4(bus, addr);
+        }
         let f = self.fcd();
         if !self.mmu.on || self.mmu.transparent(addr, f, false).is_some() || self.mmu.tc >> 31 == 0 {
             return Some(addr);
