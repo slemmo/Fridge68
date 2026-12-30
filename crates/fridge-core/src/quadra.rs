@@ -1,14 +1,16 @@
-//! Macintosh Quadra 800.
+//! Macintosh Quadra 700 and 800.
 //!
-//! Time is in clocks of the 33.33 MHz processor. The MEMC chip runs the memory
-//! and makes the picture, the IOSB chip holds both VIAs, sound and floppy
-//! control, and the 53C96 has its own window for data.
+//! Time is in clocks of the processor. In the 800 the MEMC chip runs the memory
+//! and makes the picture, and the IOSB chip holds both VIAs, sound and floppy
+//! control. The 700 has separate chips for all that, with the MCU (also called
+//! Orwell) for the memory. The 53C96 has its own window for data in both.
 
-use crate::dafb::{Dafb, VRAM};
+use crate::dafb::Dafb;
 use crate::easc::Easc;
 use crate::io::{self, Io};
 use crate::iwm::Drive;
 use crate::machine::{Machine, Picture};
+use crate::model::Model;
 use crate::pace::{self, Pace};
 use crate::rtc::Rtc;
 use crate::scsi::Scsi;
@@ -17,7 +19,6 @@ use crate::se30::{get, put};
 use crate::via::{self, Effect, Via};
 use fridge_cpu::{Bus32, BusError, M68040};
 
-pub const CLOCK_HZ: u64 = 33_333_333;
 /// What the 13" RGB monitor puts on its sense lines.
 const MONITOR: u8 = 6;
 
@@ -32,8 +33,6 @@ const VRAM_READ: u64 = 7;
 const VRAM_WRITE: u64 = 4;
 const DEVICE: u64 = 12;
 const SCSI_DATA: u64 = 6;
-/// The SCC wants 2.2 microseconds between accesses.
-const SCC_RECOVERY: u64 = 73;
 const BUS_TIMEOUT: u64 = 600;
 
 const ROM_SIZE: usize = 0x10_0000;
@@ -47,6 +46,48 @@ const EV_SCSI: usize = 2;
 const EV_VIA2: usize = 3;
 
 const PROCESSOR_ID: u32 = 0xa55a_2bad;
+
+/// What differs between the boards.
+struct Board {
+    name: &'static str,
+    hz: u64,
+    /// Clocks of the shared chips in 15625 processor clocks.
+    chips: u64,
+    /// The SCC wants 2.2 microseconds between accesses.
+    scc_recovery: u64,
+    /// The model's identity on port A of VIA1.
+    pins_a: u8,
+    memc: bool,
+}
+const Q700: Board =
+    Board { name: "Quadra 700", hz: 25_000_000, chips: 4896, scc_recovery: 55, pins_a: 0xc1, memc: false };
+// Identity on PA6, PA4, PA2 and PA1: 0 1 0 1.
+const Q800: Board =
+    Board { name: "Quadra 800", hz: 33_333_333, chips: 3672, scc_recovery: 73, pins_a: 0xbb, memc: true };
+
+/// The memory controller of the Quadra 700. Every bit of its settings has a
+/// long word of its own, and they count only after a write to a strobe.
+#[derive(Default)]
+struct Mcu {
+    staged: u64,
+    /// Where banks B to D begin, six bits each, in units of 4 MB.
+    banks: u32,
+}
+impl Mcu {
+    fn new() -> Self {
+        Self { staged: 0, banks: 0x30810 }
+    }
+    fn write(&mut self, a: u32, v: u32) {
+        match a >> 2 & 63 {
+            r @ 0..=33 => self.staged = self.staged & !(1 << r) | (v as u64 & 1) << r,
+            40 => self.banks = self.staged as u32 & 0x3_ffff,
+            _ => {}
+        }
+    }
+    fn read(&self, a: u32) -> u32 {
+        (self.staged >> (a >> 2 & 63) & 1) as u32
+    }
+}
 
 /// Ethernet controller without a network behind it.
 struct Sonic {
@@ -93,6 +134,7 @@ impl Sonic {
 }
 
 pub struct QuadraBus {
+    board: &'static Board,
     pub now: u64,
     pace: Pace,
     next: u64,
@@ -104,6 +146,7 @@ pub struct QuadraBus {
     /// Where each 4 MB of the first gigabyte lands in `ram`.
     map: [u32; 256],
     memc: [u32; 16],
+    mcu: Mcu,
     rom: Vec<u8>,
     overlay: bool,
 
@@ -122,7 +165,7 @@ pub struct QuadraBus {
     pub powered_off: bool,
 }
 
-pub struct MacQuadra800 {
+pub struct MacQuadra {
     pub cpu: M68040,
     pub bus: QuadraBus,
 }
@@ -142,28 +185,12 @@ fn modules(mb: usize) -> Option<&'static [usize]> {
     })
 }
 
-/// The time of the shared chips.
-#[inline]
-fn chip_time(now: u64) -> u64 {
-    now * 3672 / 15625
-}
-/// The first processor clock at or after a time of the shared chips.
-fn cpu_time(chips: u64) -> u64 {
-    match chips.checked_mul(15625) {
-        Some(v) => v.div_ceil(3672),
-        None => u64::MAX,
-    }
-}
-
-impl MacQuadra800 {
-    pub fn new(rom: Vec<u8>, ram_size: usize) -> Result<Self, String> {
+impl MacQuadra {
+    pub fn new(model: Model, rom: Vec<u8>, ram_size: usize) -> Result<Self, String> {
+        let board = if model == Model::Quadra700 { &Q700 } else { &Q800 };
         if rom.len() != ROM_SIZE {
-            return Err(format!("a Quadra 800 ROM is 1024 KB, this file is {} KB", rom.len() / 1024));
+            return Err(format!("a {} ROM is 1024 KB, this file is {} KB", board.name, rom.len() / 1024));
         }
-        let sockets = (ram_size & 0xf_ffff == 0)
-            .then(|| modules(ram_size >> 20))
-            .flatten()
-            .ok_or("a Quadra 800 takes 8, 12, 16, 24, 32, 40, 72 or 136 MB of memory")?;
         let mut banks = vec![(0, 0); 10];
         let mut at = 0;
         let mut fit = |bank: usize, mb: usize| {
@@ -171,18 +198,33 @@ impl MacQuadra800 {
             at += mb << 20;
         };
         fit(0, 4);
-        fit(1, 4);
-        for (i, &m) in sockets.iter().enumerate() {
-            // 8 and 32 MB modules have two sides.
-            let sides = if m == 8 || m == 32 { 2 } else { 1 };
-            (0..sides).for_each(|s| fit(2 + 2 * i + s, m / sides));
+        if board.memc {
+            let sockets = (ram_size & 0xf_ffff == 0)
+                .then(|| modules(ram_size >> 20))
+                .flatten()
+                .ok_or("a Quadra 800 takes 8, 12, 16, 24, 32, 40, 72 or 136 MB of memory")?;
+            fit(1, 4);
+            for (i, &m) in sockets.iter().enumerate() {
+                // 8 and 32 MB modules have two sides.
+                let sides = if m == 8 || m == 32 { 2 } else { 1 };
+                (0..sides).for_each(|s| fit(2 + 2 * i + s, m / sides));
+            }
+        } else {
+            // Four equal modules of 1 or 4 MB beside what is soldered in.
+            match ram_size >> 10 {
+                0x1000 => {}
+                0x2000 => fit(1, 4),
+                0x5000 => fit(1, 16),
+                _ => return Err("a Quadra 700 takes 4, 8 or 20 MB of memory".into()),
+            }
         }
         let mut memc = [0; 16];
         (0..10).for_each(|b| memc[1 + b] = 0x100 + 0x10 * b as u32);
         memc[11] = 0xff;
         let mut io = Io::new(true);
-        io.easc = Some(Easc::new(0xbb));
+        io.easc = Some(Easc::new(if board.memc { 0xbb } else { 0xb0 }));
         let mut bus = QuadraBus {
+            board,
             now: 0,
             pace: Pace::default(),
             next: 0,
@@ -191,12 +233,13 @@ impl MacQuadra800 {
             banks,
             map: [NOTHING; 256],
             memc,
+            mcu: Mcu::new(),
             rom,
             overlay: true,
             io,
             via2: Via::new(),
             slot_irq: false,
-            dafb: Dafb::new(CLOCK_HZ, MONITOR),
+            dafb: Dafb::new(board.hz, MONITOR, board.memc),
             scsi96: Scsi96::new(25_000_000),
             scsi_irq: false,
             sonic: Sonic::new(),
@@ -215,9 +258,9 @@ impl MacQuadra800 {
     }
 }
 
-impl Machine for MacQuadra800 {
+impl Machine for MacQuadra {
     fn clock_hz(&self) -> u64 {
-        CLOCK_HZ
+        self.bus.board.hz
     }
     fn now(&self) -> u64 {
         self.bus.now
@@ -333,6 +376,18 @@ impl Machine for MacQuadra800 {
 impl QuadraBus {
     // ---- time ------------------------------------------------------------------
 
+    /// The time of the shared chips.
+    #[inline]
+    fn chip_time(&self, now: u64) -> u64 {
+        now * self.board.chips / 15625
+    }
+    /// The first processor clock at or after a time of the shared chips.
+    fn cpu_time(&self, chips: u64) -> u64 {
+        match chips.checked_mul(15625) {
+            Some(v) => v.div_ceil(self.board.chips),
+            None => u64::MAX,
+        }
+    }
     /// Decided whenever a chip was touched or an event is over.
     fn interrupt_level(&self) -> u8 {
         if self.interrupt_switch {
@@ -348,9 +403,9 @@ impl QuadraBus {
     fn reschedule(&mut self) {
         self.level = self.interrupt_level();
         self.due[EV_VIDEO] = self.dafb.due;
-        self.due[EV_IO] = cpu_time(self.io.next());
-        self.due[EV_SCSI] = cpu_time(self.scsi96.due);
-        self.due[EV_VIA2] = cpu_time(self.via2.next_tick().saturating_mul(io::E));
+        self.due[EV_IO] = self.cpu_time(self.io.next());
+        self.due[EV_SCSI] = self.cpu_time(self.scsi96.due);
+        self.due[EV_VIA2] = self.cpu_time(self.via2.next_tick().saturating_mul(io::E));
         self.next = *self.due.iter().min().unwrap();
     }
     #[inline(always)]
@@ -368,7 +423,7 @@ impl QuadraBus {
     }
     /// The original speed returns for some microseconds.
     fn hold(&mut self, micros: u64) {
-        self.pace.hold(self.now + micros * CLOCK_HZ / 1_000_000);
+        self.pace.hold(self.now + micros * self.board.hz / 1_000_000);
     }
     #[cold]
     #[inline(never)]
@@ -377,9 +432,9 @@ impl QuadraBus {
             let (i, &at) = self.due.iter().enumerate().min_by_key(|(_, &t)| t).unwrap();
             match i {
                 EV_VIDEO => self.dafb.event(),
-                EV_IO => self.io.run(chip_time(at)),
+                EV_IO => self.io.run(self.chip_time(at)),
                 EV_SCSI => self.scsi96.event(),
-                _ => self.via2.advance(chip_time(at) / io::E),
+                _ => self.via2.advance(self.chip_time(at) / io::E),
             }
             self.lines_changed();
         }
@@ -406,17 +461,13 @@ impl QuadraBus {
 
     fn via_access(&mut self, second: bool, reg: u8, write: Option<u8>) -> u8 {
         // In step with the E clock.
-        let c = chip_time(self.now);
+        let c = self.chip_time(self.now);
         let p = c % io::E;
         let end = c - p + if p <= io::E / 2 { io::E } else { 2 * io::E };
-        self.pass(cpu_time(end).saturating_sub(self.now + 1));
-        let now = chip_time(self.now);
-        let v = if second {
-            self.via2(reg, now / io::E, write)
-        } else {
-            // The model's identity on PA6, PA4, PA2 and PA1: 0 1 0 1.
-            self.io.via1(reg, now, 0xff & !0x56 | 0x12, write)
-        };
+        self.pass(self.cpu_time(end).saturating_sub(self.now + 1));
+        let now = self.chip_time(self.now);
+        let v =
+            if second { self.via2(reg, now / io::E, write) } else { self.io.via1(reg, now, self.board.pins_a, write) };
         self.lines_changed();
         self.pass(1);
         v
@@ -456,7 +507,7 @@ impl QuadraBus {
             let more = self.scsi96.request(&self.io.scsi);
             v = v << 8 | if more { self.scsi96.window_byte(&mut self.io.scsi, out) as u32 } else { 0xff };
         }
-        let now = chip_time(self.now);
+        let now = self.chip_time(self.now);
         self.scsi96.window_done(&mut self.io.scsi, now);
         self.lines_changed();
         Ok(v)
@@ -473,7 +524,11 @@ impl QuadraBus {
     #[inline(never)]
     fn io(&mut self, addr: u32, size: u32, write: Option<u32>) -> Result<u32, BusError> {
         let a = addr & 0x3_ffff;
-        let window = a >> 13;
+        let window = match a >> 13 {
+            // SCSI shares this place with the memory controller in the 700.
+            7 if !self.board.memc && a & 0x1000 != 0 => 8,
+            w => w,
+        };
         // Chips on eight data lines take the first byte of an access, and put
         // theirs on all four lanes: the ROM tests bit 0 of a long word.
         let byte = write.map(|v| (v >> (8 * (size - 1))) as u8);
@@ -491,7 +546,7 @@ impl QuadraBus {
             return self.scsi_window(size, write);
         }
         self.pass(DEVICE);
-        let now = chip_time(self.now);
+        let now = self.chip_time(self.now);
         let v = match window {
             4 => {
                 const STATION: [u8; 8] = [0x10, 0, 0xe0, 0x90, 0xe0, 0x40, 0, 0x3f];
@@ -509,8 +564,16 @@ impl QuadraBus {
             }
             6 => {
                 self.pass(self.scc_ready.saturating_sub(self.now));
-                self.scc_ready = self.now + SCC_RECOVERY;
-                self.io.scc(a, chip_time(self.now), byte)
+                self.scc_ready = self.now + self.board.scc_recovery;
+                self.io.scc(a, self.chip_time(self.now), byte)
+            }
+            7 if !self.board.memc => {
+                let v = Self::long(a, size, write, self.mcu.read(a));
+                if write.is_some() {
+                    self.mcu.write(a, v);
+                    self.map_banks();
+                }
+                return Ok(v);
             }
             7 => {
                 let r = (a >> 2) as usize & 15;
@@ -539,7 +602,7 @@ impl QuadraBus {
                 self.lines_changed();
                 return Ok(v);
             }
-            12 => {
+            12 if self.board.memc => {
                 let r = (a >> 8) as usize & 31;
                 match byte {
                     Some(v) => {
@@ -572,7 +635,11 @@ impl QuadraBus {
 
     fn map_banks(&mut self) {
         self.map = [NOTHING; 256];
-        let start = |b: usize| self.memc[1 + b] as usize & 0xff;
+        let start = |b: usize| match b {
+            _ if self.board.memc => self.memc[1 + b] as usize & 0xff,
+            0 => 0,
+            _ => (self.mcu.banks >> (6 * (b - 1))) as usize & 63,
+        };
         for (b, &(size, at)) in self.banks.iter().enumerate().filter(|(_, b)| b.0 != 0) {
             let from = start(b);
             let others = (0..10).filter(|&o| self.banks[o].0 != 0).map(start);
@@ -599,7 +666,7 @@ impl QuadraBus {
     fn video(&mut self, addr: u32, size: u32, write: Option<u32>) -> Result<u32, BusError> {
         let a = addr & 0xff_ffff;
         if a < 0x20_0000 {
-            let i = a as usize & (VRAM - 1);
+            let i = a as usize & (self.dafb.vram.len() - 1);
             self.pass(if write.is_some() { VRAM_WRITE } else { VRAM_READ });
             return Ok(match write {
                 Some(v) => {
@@ -641,7 +708,7 @@ impl QuadraBus {
             }
             0x50..=0x53 => self.io(addr, size, write),
             // Read-only: the ROM checks that a write changes nothing.
-            0x5f if addr >= 0x5fff_f000 => {
+            0x5f if addr >= 0x5fff_f000 && self.board.memc => {
                 self.pass(DEVICE);
                 Ok(Self::long(addr, size, None, PROCESSOR_ID))
             }
@@ -689,7 +756,7 @@ impl Bus32 for QuadraBus {
         }
         match self.ram_index(addr) {
             Some(i) => get(&self.ram, i, size),
-            None if addr >> 24 == 0xf9 => get(&self.dafb.vram, addr as usize & (VRAM - 1), size),
+            None if addr >> 24 == 0xf9 => get(&self.dafb.vram, addr as usize & (self.dafb.vram.len() - 1), size),
             None => u32::MAX >> (32 - 8 * size),
         }
     }
@@ -697,7 +764,10 @@ impl Bus32 for QuadraBus {
     fn cached_write(&mut self, addr: u32, size: u32, data: u32) {
         match self.ram_index(addr) {
             Some(i) if !self.overlay => put(&mut self.ram, i, size, data),
-            None if addr >> 24 == 0xf9 => put(&mut self.dafb.vram, addr as usize & (VRAM - 1), size, data),
+            None if addr >> 24 == 0xf9 => {
+                let i = addr as usize & (self.dafb.vram.len() - 1);
+                put(&mut self.dafb.vram, i, size, data)
+            }
             _ => {}
         }
     }
@@ -734,7 +804,7 @@ impl Bus32 for QuadraBus {
         24 + level
     }
     fn reset_devices(&mut self) {
-        self.io.reset(chip_time(self.now));
+        self.io.reset(self.chip_time(self.now));
         self.via2.reset();
         self.scsi96.reset();
         self.sonic = Sonic::new();

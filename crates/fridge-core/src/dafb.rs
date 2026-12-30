@@ -1,11 +1,11 @@
 //! DAFB, the picture maker of the Quadras, with its colour table and clock
-//! generator. In the Quadra 800 it is part of the memory controller.
+//! generator. In the Quadra 800 it is part of the memory controller, and the
+//! clock generator is another one.
 //!
 //! It has its own memory and starts lines at the times that its registers give.
 
 use crate::machine::Picture;
 
-pub const VRAM: usize = 1 << 20;
 const MAX_WIDTH: usize = 1152;
 const MAX_HEIGHT: usize = 870;
 
@@ -39,6 +39,8 @@ pub struct Dafb {
     clock_hz: u64,
     /// What the monitor puts on the three sense lines.
     monitor: u8,
+    /// Part of the memory controller, with its clock generator.
+    memc: bool,
     core: [u32; 16],
     swatch: [u32; 64],
     colors: [[u8; 3]; 256],
@@ -46,6 +48,8 @@ pub struct Dafb {
     part: usize,
     control: [u8; 2],
     synth: u64,
+    /// The clock generator of the separate chip has sixteen 4-bit registers.
+    nibbles: [u32; 16],
     dot_hz: f64,
 
     /// Processor clocks per line, times 65536.
@@ -88,11 +92,12 @@ impl Shown {
 }
 
 impl Dafb {
-    pub fn new(clock_hz: u64, monitor: u8) -> Self {
+    pub fn new(clock_hz: u64, monitor: u8, memc: bool) -> Self {
         let mut d = Self {
-            vram: vec![0; VRAM],
+            vram: vec![0; if memc { 1 } else { 2 } << 20],
             clock_hz,
             monitor,
+            memc,
             core: [0; 16],
             swatch: [0; 64],
             colors: [[0; 3]; 256],
@@ -100,6 +105,7 @@ impl Dafb {
             part: 0,
             control: [0; 2],
             synth: 0,
+            nibbles: [0; 16],
             dot_hz: 0.0,
             line_clocks: 0,
             lines: 0,
@@ -155,6 +161,16 @@ impl Dafb {
     pub fn frame_clocks(&self) -> u64 {
         self.line_clocks * self.lines as u64 >> 16
     }
+    /// The DP8531 clock generator of the older Quadras.
+    fn synthesize_dp8531(&mut self) {
+        let r = &self.nibbles;
+        let reference = r[6] << 8 | r[5] << 4 | r[4];
+        let modulus = r[3] << 12 | r[2] << 8 | r[1] << 4 | r[0];
+        let b = (modulus >> 5 & 0x7ff).max(2);
+        let a = (!modulus & 31).min(b);
+        let n = 32 * (b - a) + 31 * (1 + a);
+        self.dot_hz = if reference == 0 { 0.0 } else { 20e6 * n as f64 / ((reference as u64) << r[9]) as f64 };
+    }
     /// The clock generator takes 46 bits, one at a time, then a strobe. The
     /// fields were worked out from what the ROM sends for each monitor and the
     /// known dot clocks of those: 20 MHz * n / m / divider.
@@ -201,8 +217,8 @@ impl Dafb {
     }
     fn copy_line(&mut self, y: usize) {
         let base = (self.core[BASE_HI] as usize & 0xfff) << 9 | (self.core[BASE_LO] as usize & 15) << 5;
-        let from = (base + y * (self.core[STRIDE] as usize) * 4) & (VRAM - 1);
-        let n = self.row.min(VRAM - from);
+        let from = (base + y * (self.core[STRIDE] as usize) * 4) & (self.vram.len() - 1);
+        let n = self.row.min(self.vram.len() - from);
         self.building.pixels[y * self.row..][..n].copy_from_slice(&self.vram[from..][..n]);
     }
     fn depth(&self) -> usize {
@@ -255,7 +271,7 @@ impl Dafb {
                 // register shows the lines inverted.
                 SENSE => !(self.core[SENSE] & self.monitor as u32) & 7,
                 SCSI => self.core[SCSI] & !0x200 | (scsi as u32) << 9,
-                VERSION => 3 << 9,
+                VERSION => (self.memc as u32 * 3) << 9,
                 0..=15 => self.core[r],
                 _ => 0,
             },
@@ -267,7 +283,7 @@ impl Dafb {
                     self.next_part();
                     v as u32
                 }
-                2 if self.index == 1 => self.control[1] as u32 & 0xf0 | 1,
+                2 if self.index == 1 && self.memc => self.control[1] as u32 & 0xf0 | 1,
                 2 => self.control[0] as u32,
                 _ => 0,
             },
@@ -297,9 +313,16 @@ impl Dafb {
                     self.colors[self.index as usize][self.part] = v as u8;
                     self.next_part();
                 }
-                2 => self.control[(self.index == 1) as usize] = v as u8,
+                2 => self.control[(self.index == 1 && self.memc) as usize] = v as u8,
                 _ => {}
             },
+            _ if !self.memc => {
+                let r = addr as usize >> 4 & 15;
+                self.nibbles[r] = v & 15;
+                if r == 15 {
+                    self.synthesize_dp8531();
+                }
+            }
             _ => match addr >> 4 & 15 {
                 0 => self.synth = self.synth << 1 | v as u64 & 1,
                 1 => self.synthesize(),

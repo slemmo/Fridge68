@@ -10,6 +10,7 @@ enum MacModel: UInt32, Codable, CaseIterable, Identifiable {
     case se30 = 2
     case iisi = 8
     case iici = 3
+    case quadra700 = 9
     case quadra800 = 4
 
     var id: UInt32 { rawValue }
@@ -22,6 +23,7 @@ enum MacModel: UInt32, Codable, CaseIterable, Identifiable {
         case .se30: "Macintosh SE/30"
         case .iisi: "Macintosh IIsi"
         case .iici: "Macintosh IIci"
+        case .quadra700: "Quadra 700"
         case .quadra800: "Quadra 800"
         }
     }
@@ -31,12 +33,14 @@ enum MacModel: UInt32, Codable, CaseIterable, Identifiable {
         case .se30: "68030 at 15.67 MHz, with 68882"
         case .iisi: "68030 at 20 MHz, with 68882"
         case .iici: "68030 at 25 MHz, with 68882"
+        case .quadra700: "68040 at 25 MHz"
         case .quadra800: "68040 at 33 MHz"
         }
     }
     /// The size of its screen in pixels.
     var screen: (width: Int, height: Int) { colour ? (640, 480) : (512, 342) }
-    var colour: Bool { self == .iisi || self == .iici || self == .quadra800 }
+    var colour: Bool { self == .iisi || self == .iici || quadra }
+    var quadra: Bool { self == .quadra700 || self == .quadra800 }
     var display: String {
         colour
             ? "13-inch colour monitor, 640 by 480 pixels, up to 256 colours"
@@ -44,13 +48,13 @@ enum MacModel: UInt32, Codable, CaseIterable, Identifiable {
     }
     /// Takes 1.44 MB floppies.
     var superDrive: Bool { self != .plus && self != .se }
-    var maxFloppyDrives: Int { self == .quadra800 ? 1 : 2 }
+    var maxFloppyDrives: Int { quadra ? 1 : 2 }
     var romKB: Int {
         switch self {
         case .plus: 128
         case .se, .seFDHD, .se30: 256
         case .classic, .iisi, .iici: 512
-        case .quadra800: 1024
+        case .quadra700, .quadra800: 1024
         }
     }
     var ramSizes: [Int] {
@@ -58,12 +62,13 @@ enum MacModel: UInt32, Codable, CaseIterable, Identifiable {
         let sizes = fridge_ram_sizes(rawValue, &count)
         return UnsafeBufferPointer(start: sizes, count: count).map { Int($0) }
     }
-    /// The most that System 6 can use. The Quadra needs System 7.1 or later.
+    /// The most that System 6 can use. The Quadras need System 7.
     var usualRAM: Int {
         switch self {
         case .plus, .se, .seFDHD, .classic: 4096
         case .iisi: 9216
         case .se30, .iici: 8192
+        case .quadra700: 20480
         case .quadra800: 32768
         }
     }
