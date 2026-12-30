@@ -25,12 +25,12 @@ pub struct Drive {
     /// Reads and writes MFM disks as well.
     pub superdrive: bool,
     /// Switched to MFM: constant speed, and an index pulse for a tachometer.
-    mfm: bool,
-    track: usize,
+    pub(crate) mfm: bool,
+    pub(crate) track: usize,
     /// Steps go towards track 0.
     outward: bool,
-    motor: bool,
-    ready_at: u64,
+    pub(crate) motor: bool,
+    pub(crate) ready_at: u64,
     step_done_at: u64,
     /// The disk has left the drive since the guest last asked. While a disk is
     /// in place the ROM takes this for a request to eject it.
@@ -88,7 +88,7 @@ impl Drive {
             _ => true,
         }
     }
-    fn command(&mut self, reg: u8, now: u64) {
+    pub(crate) fn command(&mut self, reg: u8, now: u64) {
         if !self.connected {
             return;
         }

@@ -30,7 +30,7 @@ read:   lea     0xc0100,%a0
         move.l  %d5,46(%a0)
         .word   0xa002                  | _Read
         move.w  %d0,4(%a4)
-        bne.s   done
+        bne.w   done
         lea     0x90000,%a1
         move.w  #0x1fff,%d1
 2:      add.l   (%a1)+,%d6
@@ -50,9 +50,12 @@ read:   lea     0xc0100,%a0
 3:      not.l   (%a1)+
         dbf     %d1,3b
         lea     0xc0100,%a0
-        .word   0xa003                  | _Write, same place
+        sub.l   #0x8000,%d5             | the driver may have moved the offset on
+        move.l  %d5,46(%a0)
+        .word   0xa003                  | _Write
         move.w  %d0,12(%a4)
         move.l  #0xa0000,32(%a0)
+        move.l  %d5,46(%a0)
         .word   0xa002
         move.w  %d0,14(%a4)
         lea     0x90000,%a1

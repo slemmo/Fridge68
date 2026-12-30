@@ -21,6 +21,8 @@ for kind in $kinds; do
     sum=$(sh tools/bootdisk/make.sh $kind "$t/a.img" | sed 's/.* //')
     cp "$t/a.img" "$t/b.img"
     seconds=60; [ $kind = hd-floppy ] && seconds=100
+    # The 840AV takes two turns and a half for each side of an 800K track.
+    case $(od -An -tx1 -N4 "$rom" | tr -d ' ') in 5bf10fd1) seconds=180 ;; esac
     [ $kind = scsi ] && disk="--hd 0=$t/b.img" || disk="--floppy $t/b.img"
     out=$(target/release/fridge68 --rom "$rom" --ram $ram --accelerate ${2:-1} --write $disk --seconds $seconds --peek c0000,18 | grep '^0c0000')
     python3 - $kind "$sum" "$t/a.img" "$t/b.img" "$out" <<'P'

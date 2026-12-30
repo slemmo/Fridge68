@@ -1,6 +1,6 @@
 //! The Macs that can be emulated, and how to tell their ROMs apart.
 
-use crate::{MacIici, MacPlus, MacQuadra, MacSe, MacSe30, Machine};
+use crate::{MacAv, MacIici, MacPlus, MacQuadra, MacSe, MacSe30, Machine};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Model {
@@ -14,10 +14,11 @@ pub enum Model {
     Iisi = 8,
     Quadra700 = 9,
     Quadra605 = 10,
+    Quadra840av = 11,
 }
 
 /// Checksum, model, description.
-const ROMS: [(u32, Model, &str); 12] = [
+const ROMS: [(u32, Model, &str); 13] = [
     (0x4d1e_eee1, Model::Plus, "Mac Plus ROM version 1"),
     (0x4d1e_eae1, Model::Plus, "Mac Plus ROM version 2"),
     (0x4d1f_8172, Model::Plus, "Mac Plus ROM version 3"),
@@ -30,10 +31,11 @@ const ROMS: [(u32, Model, &str); 12] = [
     (0x420d_bff3, Model::Quadra700, "Quadra 700 ROM (also used in the Quadra 900 and PowerBook 140 and 170)"),
     (0xff74_39ee, Model::Quadra605, "Quadra 605 ROM (also used in the LC 475 and LC 575)"),
     (0xf1ac_ad13, Model::Quadra800, "Quadra 800 ROM (also used in the Centris 610 and 650)"),
+    (0x5bf1_0fd1, Model::Quadra840av, "Quadra 840AV ROM (also used in the Centris 660AV)"),
 ];
 
 impl Model {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Plus,
         Self::Se,
         Self::SeFdhd,
@@ -44,6 +46,7 @@ impl Model {
         Self::Quadra605,
         Self::Quadra700,
         Self::Quadra800,
+        Self::Quadra840av,
     ];
     /// Which Mac a ROM is for, after checking its built-in checksum.
     pub fn of_rom(rom: &[u8]) -> Result<(Self, &'static str), String> {
@@ -65,6 +68,7 @@ impl Model {
             Self::Se | Self::SeFdhd | Self::Se30 => 0x4_0000,
             Self::Classic | Self::Iisi | Self::Iici => 0x8_0000,
             Self::Quadra605 | Self::Quadra700 | Self::Quadra800 => 0x10_0000,
+            Self::Quadra840av => 0x20_0000,
         }
     }
     /// Memory sizes that this Mac takes, in KB.
@@ -95,6 +99,7 @@ impl Model {
             Self::Quadra605 => &[4 * M, 8 * M, 12 * M, 20 * M, 36 * M],
             Self::Quadra700 => &[4 * M, 8 * M, 20 * M],
             Self::Quadra800 => &[8 * M, 12 * M, 16 * M, 24 * M, 32 * M, 40 * M, 72 * M, 136 * M],
+            Self::Quadra840av => &[8 * M, 16 * M, 32 * M, 64 * M, 128 * M],
         }
     }
     pub fn build(self, rom: Vec<u8>, ram_size: usize) -> Result<Box<dyn Machine>, String> {
@@ -104,6 +109,7 @@ impl Model {
             Self::Se30 => Box::new(MacSe30::new(rom, ram_size)?),
             Self::Iisi | Self::Iici => Box::new(MacIici::new(self, rom, ram_size)?),
             Self::Quadra605 | Self::Quadra700 | Self::Quadra800 => Box::new(MacQuadra::new(self, rom, ram_size)?),
+            Self::Quadra840av => Box::new(MacAv::new(rom, ram_size)?),
         })
     }
 }

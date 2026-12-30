@@ -4,7 +4,7 @@ A 68k Macintosh emulator written from scratch, aimed at Apple silicon Macs.
 The goal is every generation from the 68000 to the 68040, at the exact original
 speed or as fast as the host allows. This is early work: so far it emulates the
 Mac Plus, SE, SE FDHD, Classic, SE/30, IIsi and IIci, and the
-Quadra 605, 700 and 800 up to loading a system from disk.
+Quadra 605, 700, 800 and 840AV up to loading a system from disk.
 
 ## State
 
@@ -27,10 +27,10 @@ Quadra 605, 700 and 800 up to loading a system from disk.
   System 6.0.8 from floppy and hard disk. 68030 timing follows Motorola's
   published figures and is close, not exact.
 
-- **Quadra 605, 700 and 800**: 68040 with caches, memory management and floating point
+- **Quadra 605, 700, 800 and 840AV**: 68040 with caches, memory management and floating point
   (which the 605 does not have), colour video, SCSI, floppy and sound. The ROMs start and load from floppy and
   hard disk. No Mac OS that supports these models has been tried yet. Timing is an
-  estimate.
+  estimate. The signal processor, video input and Ethernet of the 840AV are missing.
 
 - **Speed**: exact, accelerated (only the processor runs faster, as far as the
   host allows, while sound, video and the clock stay right) or unlimited.
@@ -38,7 +38,7 @@ Quadra 605, 700 and 800 up to loading a system from disk.
 ## You need
 
 Rust, and the ROM of a Mac Plus (128 KB), SE, SE FDHD or SE/30 (256 KB), Classic, IIsi or IIci
-(512 KB), or Quadra 605, 700 or 800 (1 MB). ROMs and Apple software are not included and must not be committed.
+(512 KB), Quadra 605, 700 or 800 (1 MB), or Quadra 840AV (2 MB). ROMs and Apple software are not included and must not be committed.
 
     cargo build --release
     target/release/fridge68 --rom plus.rom --floppy system.dsk --seconds 60 --do 59:shot=desktop

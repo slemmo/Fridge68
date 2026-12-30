@@ -5,9 +5,7 @@
 //! It has its own memory and starts lines at the times that its registers give.
 
 use crate::machine::Picture;
-
-const MAX_WIDTH: usize = 1152;
-const MAX_HEIGHT: usize = 870;
+use crate::screen::{Screen, MAX_HEIGHT, MAX_WIDTH};
 
 // Offsets of registers in long words.
 const BASE_HI: usize = 0;
@@ -79,30 +77,7 @@ pub struct Dafb {
     line: usize,
     pub due: u64,
 
-    screen: Shown,
-    building: Shown,
-    pub frames: u64,
-}
-
-struct Shown {
-    pixels: Vec<u8>,
-    width: usize,
-    height: usize,
-    depth: usize,
-    row: usize,
-    palette: Vec<[u8; 3]>,
-}
-impl Shown {
-    fn new() -> Self {
-        Self {
-            pixels: vec![0; MAX_WIDTH * 4 * MAX_HEIGHT],
-            width: 640,
-            height: 480,
-            depth: 1,
-            row: 80,
-            palette: vec![[0; 3]; 2],
-        }
-    }
+    pub screen: Screen,
 }
 
 impl Dafb {
@@ -133,9 +108,7 @@ impl Dafb {
             frame_start: 0,
             line: 0,
             due: 0,
-            screen: Shown::new(),
-            building: Shown::new(),
-            frames: 0,
+            screen: Screen::new(),
         };
         d.core[SENSE] = 7;
         d.swatch[MODE] = 1;
@@ -213,19 +186,8 @@ impl Dafb {
         }
         self.line += 1;
         if self.line == self.first + self.height {
-            self.building.width = if self.width == 0 { 640 } else { self.width };
-            self.building.height = self.height;
-            self.building.depth = self.bits;
-            self.building.row = self.row;
-            self.building.palette.clear();
-            if self.width == 0 {
-                self.building.pixels.fill(0);
-                self.building.palette.extend([[0; 3]; 2]);
-            } else if self.bits <= 8 {
-                self.building.palette.extend(&self.colors[..1 << self.bits]);
-            }
-            std::mem::swap(&mut self.building, &mut self.screen);
-            self.frames += 1;
+            let palette = self.colors[..1 << self.bits.min(8)].iter().copied();
+            self.screen.finish(self.width, self.height, self.bits, self.row, palette);
             if self.running {
                 self.swatch[STATUS] |= BLANKING;
             }
@@ -242,9 +204,7 @@ impl Dafb {
     }
     fn copy_line(&mut self, y: usize) {
         let base = (self.core[BASE_HI] as usize & 0xfff) << 9 | (self.core[BASE_LO] as usize & 15) << 5;
-        let from = (base + y * (self.core[STRIDE] as usize) * 4) & (self.vram.len() - 1);
-        let n = self.row.min(self.vram.len() - from);
-        self.building.pixels[y * self.row..][..n].copy_from_slice(&self.vram[from..][..n]);
+        self.screen.line(y, self.row, &self.vram, base + y * self.core[STRIDE] as usize * 4);
     }
     fn depth(&self) -> usize {
         match self.control[0] >> 2 & 7 {
@@ -274,15 +234,7 @@ impl Dafb {
         self.swatch[STATUS] & self.swatch[ENABLE] & (BLANKING | CURSOR) != 0
     }
     pub fn picture(&self) -> Picture<'_> {
-        let s = &self.screen;
-        Picture {
-            width: s.width,
-            height: s.height,
-            depth: s.depth,
-            row_bytes: s.row,
-            pixels: &s.pixels[..s.row * s.height],
-            palette: &s.palette,
-        }
+        self.screen.picture()
     }
 
     // ---- registers ------------------------------------------------------------------

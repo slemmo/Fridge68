@@ -334,7 +334,7 @@ impl Machine for MacQuadra {
         self.bus.now
     }
     fn frames(&self) -> u64 {
-        self.bus.dafb.frames
+        self.bus.dafb.screen.frames
     }
     fn frame_clocks(&self) -> u64 {
         self.bus.dafb.frame_clocks()
@@ -352,8 +352,8 @@ impl Machine for MacQuadra {
         }
     }
     fn run_frame(&mut self) {
-        let f = self.bus.dafb.frames;
-        while self.bus.dafb.frames == f {
+        let f = self.bus.dafb.screen.frames;
+        while self.bus.dafb.screen.frames == f {
             self.step();
         }
     }

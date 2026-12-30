@@ -22,6 +22,7 @@ typedef enum {
     FridgeModelIIsi = 8,
     FridgeModelQuadra700 = 9,
     FridgeModelQuadra605 = 10,
+    FridgeModelQuadra840av = 11,
 } FridgeModel;
 
 typedef struct {

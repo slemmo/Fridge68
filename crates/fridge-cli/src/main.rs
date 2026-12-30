@@ -11,10 +11,11 @@ const USAGE: &str = "\
 usage: fridge68 --rom FILE [options]
 
 The ROM decides which Mac this is: Plus, SE, SE FDHD, Classic, SE/30, IIsi,
-IIci or Quadra 605, 700 or 800.
+IIci or Quadra 605, 700, 800 or 840AV.
 
   --ram MB            1, 2, 2.5 or 4 (default 4); up to 128 in the SE/30 and
-                      IIci, 8 to 136 in the Quadra 800
+                      IIci, 8 to 136 in the Quadra 800,
+                      8 to 128 in the Quadra 840AV
   --accelerate N      processor N times as fast; everything else as usual
   --floppy FILE       disk in the internal drive (repeat for the external one)
   --hd ID=FILE        SCSI hard disk image, opened read-only unless --write

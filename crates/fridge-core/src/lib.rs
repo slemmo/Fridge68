@@ -2,6 +2,8 @@
 
 pub mod adb;
 pub mod asc;
+pub mod av;
+pub mod civic;
 pub mod cuda;
 pub mod dafb;
 pub mod disk;
@@ -17,11 +19,14 @@ pub mod machine;
 pub mod manager;
 pub mod mfm;
 pub mod model;
+pub mod newage;
 pub mod pace;
 pub mod plus;
+pub mod psc;
 pub mod quadra;
 pub mod rtc;
 pub mod scc;
+pub mod screen;
 pub mod scsi;
 pub mod scsi96;
 pub mod se;
@@ -29,6 +34,7 @@ pub mod se30;
 pub mod swim;
 pub mod via;
 
+pub use av::MacAv;
 pub use iici::MacIici;
 pub use machine::Machine;
 pub use model::Model;

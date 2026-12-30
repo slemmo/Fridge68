@@ -95,7 +95,11 @@ impl Scc {
         self.master = 0;
     }
     pub fn irq(&self) -> bool {
-        self.master & 8 != 0 && self.ch.iter().any(|c| c.requesting() != 0)
+        self.irqs() != [false; 2]
+    }
+    /// The interrupt requests of each channel.
+    pub fn irqs(&self) -> [bool; 2] {
+        [0, 1].map(|c| self.master & 8 != 0 && self.ch[c].requesting() != 0)
     }
     /// The mouse X1 (channel A) and Y1 (channel B) lines.
     pub fn set_dcd(&mut self, ch: usize, v: bool) {
@@ -157,10 +161,18 @@ impl Scc {
             0 | 4 => c.rr0(),
             1 | 5 => 0x06 | c.tx_empty as u8,
             2 | 6 => {
-                if ch == 1 { self.vector } else { self.modified_vector() }
+                if ch == 1 {
+                    self.vector
+                } else {
+                    self.modified_vector()
+                }
             }
             3 | 7 => {
-                if ch == 1 { self.ch[0].pending() | self.ch[1].pending() << 3 } else { 0 }
+                if ch == 1 {
+                    self.ch[0].pending() | self.ch[1].pending() << 3
+                } else {
+                    0
+                }
             }
             8 => self.ch[ch].rx.pop_front().unwrap_or(0),
             10 | 14 => 0,
