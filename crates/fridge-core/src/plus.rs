@@ -214,8 +214,8 @@ impl PlusBus {
         let volume = port_a as i32 & 7;
         // The sound chip keeps a little output even at volume 0.
         self.audio.push(if on { (level * (volume + 1) * 32) as i16 } else { 0 });
-        if self.audio.len() > 1 << 16 {
-            self.audio.clear(); // nobody is listening
+        if self.audio.len() > 1 << 20 {
+            self.audio.clear(); // 47 seconds unread: nobody is listening
         }
         self.via.pb6_pulse();
 
@@ -272,9 +272,10 @@ impl PlusBus {
                 continue;
             }
             let edge = !self.scc.dcd(channel);
-            // Right and up when the edge and the quadrature level agree.
+            // The SCC's DCD bit is the inverse of its pin. The ROM moves right
+            // or up when that bit and the quadrature level differ.
             let forward = if axis == 0 { self.mouse[0] > 0 } else { self.mouse[1] < 0 };
-            self.quadrature[axis] = edge == forward;
+            self.quadrature[axis] = edge != forward;
             self.mouse[axis] -= self.mouse[axis].signum();
             self.scc.set_dcd(channel, edge);
         }
@@ -521,5 +522,34 @@ impl Bus for PlusBus {
         self.scsi.reset();
         self.overlay = true;
         self.via_changed();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The Plus ROM's handlers ($401BD8 and $401C00 in version 3) move right
+    /// or up when the SCC's DCD bit and the quadrature level differ.
+    #[test]
+    fn mouse_direction() {
+        for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+            // Reset vectors, then a loop.
+            let mut rom = vec![0; 0x20000];
+            rom[..8].copy_from_slice(&[0, 0, 0x10, 0, 0, 0x40, 0, 0x10]);
+            rom[0x10..0x12].copy_from_slice(&[0x60, 0xfe]);
+            let mut m = MacPlus::new(rom, 1 << 20).unwrap();
+            for _ in 0..4 {
+                m.move_mouse(dx, dy);
+                m.run_frame();
+                assert!(!m.mouse_pending());
+                let differ = |axis: usize, ch| m.bus.scc.dcd(ch) != m.bus.quadrature[axis];
+                if dx != 0 {
+                    assert_eq!(differ(0, 1), dx > 0);
+                } else {
+                    assert_eq!(differ(1, 0), dy < 0);
+                }
+            }
+        }
     }
 }

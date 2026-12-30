@@ -12,7 +12,9 @@ headless Mac Plus and no app.
   `crates/fridge-cpu/tests/singlestep.rs`.
 - **Mac Plus**: video, sound, VIA, clock, keyboard, mouse, 800K floppy and SCSI.
   ROM versions 1 to 3 read and write floppies and hard disks through their own
-  drivers. Not yet tested with Mac OS.
+  drivers. System 6.0.8 starts from a floppy, and
+  Apple's tools format a blank hard disk and install it there. Speed follows the
+  documented clocks and has not been compared with a real Mac.
 
 ## You need
 
@@ -39,5 +41,6 @@ That saves `desktop.png`. Run it with `--help` for the other options. Disk image
     scripts/get-vectors.sh          # once, about 180 MB
     cargo test --release
     scripts/rom-disk-test.sh plus.rom
+    scripts/system6-test.sh plus.rom floppy-folder out-folder
 
-The last one needs a ROM, so it does not run in CI.
+The last two need a ROM or Apple disks, so they do not run in CI.
