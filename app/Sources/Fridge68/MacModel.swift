@@ -6,6 +6,7 @@ enum MacModel: UInt32, Codable, CaseIterable, Identifiable {
     case plus = 1
     case se30 = 2
     case iici = 3
+    case quadra800 = 4
 
     var id: UInt32 { rawValue }
     var name: String {
@@ -13,6 +14,7 @@ enum MacModel: UInt32, Codable, CaseIterable, Identifiable {
         case .plus: "Macintosh Plus"
         case .se30: "Macintosh SE/30"
         case .iici: "Macintosh IIci"
+        case .quadra800: "Quadra 800"
         }
     }
     var processor: String {
@@ -20,22 +22,26 @@ enum MacModel: UInt32, Codable, CaseIterable, Identifiable {
         case .plus: "68000 at 7.83 MHz"
         case .se30: "68030 at 15.67 MHz, with 68882"
         case .iici: "68030 at 25 MHz, with 68882"
+        case .quadra800: "68040 at 33 MHz"
         }
     }
     /// The size of its screen in pixels.
-    var screen: (width: Int, height: Int) { self == .iici ? (640, 480) : (512, 342) }
+    var screen: (width: Int, height: Int) { colour ? (640, 480) : (512, 342) }
+    var colour: Bool { self == .iici || self == .quadra800 }
     var display: String {
-        self == .iici
+        colour
             ? "13-inch colour monitor, 640 by 480 pixels, up to 256 colours"
             : "Built-in black and white screen, 512 by 342 pixels"
     }
     /// Takes 1.44 MB floppies.
     var superDrive: Bool { self != .plus }
+    var maxFloppyDrives: Int { self == .quadra800 ? 1 : 2 }
     var romKB: Int {
         switch self {
         case .plus: 128
         case .se30: 256
         case .iici: 512
+        case .quadra800: 1024
         }
     }
     var ramSizes: [Int] {
@@ -43,8 +49,14 @@ enum MacModel: UInt32, Codable, CaseIterable, Identifiable {
         let sizes = fridge_ram_sizes(rawValue, &count)
         return UnsafeBufferPointer(start: sizes, count: count).map { Int($0) }
     }
-    /// The most that System 6 can use.
-    var usualRAM: Int { self == .plus ? 4096 : 8192 }
+    /// The most that System 6 can use. The Quadra needs System 7.1 or later.
+    var usualRAM: Int {
+        switch self {
+        case .plus: 4096
+        case .se30, .iici: 8192
+        case .quadra800: 32768
+        }
+    }
 }
 
 /// What a ROM file turned out to be.

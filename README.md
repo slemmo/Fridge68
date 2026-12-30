@@ -3,7 +3,7 @@
 A 68k Macintosh emulator written from scratch, aimed at Apple silicon Macs.
 The goal is every generation from the 68000 to the 68040, at the exact original
 speed or as fast as the host allows. This is early work: so far it emulates the
-Mac Plus, SE/30 and IIci.
+Mac Plus, SE/30 and IIci, and the Quadra 800 up to loading a system from disk.
 
 ## State
 
@@ -21,9 +21,14 @@ Mac Plus, SE/30 and IIci.
   System 6.0.8 from floppy and hard disk. 68030 timing follows Motorola's
   published figures and is close, not exact.
 
+- **Quadra 800**: 68040 with caches, memory management and floating point,
+  colour video, SCSI, floppy and sound. The ROM starts and loads from floppy and
+  hard disk. No Mac OS that supports this model has been tried yet. Timing is an
+  estimate.
+
 ## You need
 
-Rust, and the ROM of a Mac Plus (128 KB), SE/30 (256 KB) or IIci (512 KB). ROMs and Apple software are not
+Rust, and the ROM of a Mac Plus (128 KB), SE/30 (256 KB), IIci (512 KB) or Quadra 800 (1 MB). ROMs and Apple software are not
 included and must not be committed.
 
     cargo build --release

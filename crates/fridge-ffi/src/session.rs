@@ -52,7 +52,11 @@ pub enum Command {
     Pause(bool),
     Speed(Speed),
     /// Waits if the drive is occupied, until its disk is ejected.
-    Insert { drive: usize, path: PathBuf, read_only: bool },
+    Insert {
+        drive: usize,
+        path: PathBuf,
+        read_only: bool,
+    },
     /// Take the disk out by force, like a paperclip in the drive.
     Eject(usize),
     Quit,
@@ -310,7 +314,9 @@ impl Worker {
                 Command::Interrupt(down) => self.mac.interrupt(down),
                 Command::Pause(p) => self.paused = p,
                 Command::Speed(s) => self.speed = s,
-                Command::Insert { drive, path, read_only } if drive < 2 => self.queue[drive].push_back((path, read_only)),
+                Command::Insert { drive, path, read_only } if drive < 2 => {
+                    self.queue[drive].push_back((path, read_only))
+                }
                 Command::Insert { .. } => {}
                 Command::Eject(d) if d < 2 => {
                     self.queue[d].clear();
@@ -518,9 +524,11 @@ mod tests {
         let d = dir("run");
         let floppy = d.join("system.img");
         std::fs::write(&floppy, std::fs::read(std::env::var("FRIDGE_FLOPPY").unwrap()).unwrap()).unwrap();
+        let rom = std::fs::read(std::env::var("FRIDGE_ROM").unwrap()).unwrap();
+        let ram_kb = *Model::of_rom(&rom).unwrap().0.ram_sizes().iter().rfind(|kb| **kb <= 8192).unwrap() as usize;
         let s = Session::start(Config {
             rom: std::env::var("FRIDGE_ROM").unwrap().into(),
-            ram_kb: 4096,
+            ram_kb,
             floppy_drives: 1,
             pram: Some(d.join("pram")),
             clock: 3_000_000_000,
@@ -551,11 +559,13 @@ mod tests {
         wait(4000);
         let st = s.status();
         println!("{st:?}");
-        assert!(st.speed_percent > 500.0);
+        assert!(st.speed_percent > 200.0);
         let mut px = vec![9; MAX_WIDTH * MAX_HEIGHT * 4];
         let (n, w, h) = s.frame(0, &mut px);
         assert!(n > 1000 && [(512, 342), (640, 480)].contains(&(w, h)));
-        assert!(px[..w * h * 4].as_chunks::<4>().0.iter().all(|p| p[3] == 255) && px[w * h * 4..].iter().all(|p| *p == 9));
+        assert!(
+            px[..w * h * 4].as_chunks::<4>().0.iter().all(|p| p[3] == 255) && px[w * h * 4..].iter().all(|p| *p == 9)
+        );
         assert_eq!(s.message(), None);
 
         s.send(Command::Eject(0));

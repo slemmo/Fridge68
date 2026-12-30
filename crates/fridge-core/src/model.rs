@@ -21,6 +21,7 @@ const ROMS: [(u32, Model, &str); 6] = [
 ];
 
 impl Model {
+    pub const ALL: [Self; 4] = [Self::Plus, Self::Se30, Self::Iici, Self::Quadra800];
     /// Which Mac a ROM is for, after checking its built-in checksum.
     pub fn of_rom(rom: &[u8]) -> Result<(Self, &'static str), String> {
         let stored = rom.first_chunk().map_or(0, |b| u32::from_be_bytes(*b));
@@ -84,7 +85,7 @@ mod tests {
 
     #[test]
     fn memory() {
-        for m in [Model::Plus, Model::Se30, Model::Iici, Model::Quadra800] {
+        for m in Model::ALL {
             for kb in (512..=137 << 10).step_by(512) {
                 let ok = m.build(vec![0; m.rom_size()], kb << 10).is_ok();
                 assert_eq!(ok, m.ram_sizes().contains(&(kb as u32)), "{m:?} with {kb} KB");

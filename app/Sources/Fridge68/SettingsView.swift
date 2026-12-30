@@ -316,9 +316,11 @@ private struct FloppyPage: View {
 
     var body: some View {
         Page {
-            Picker("Drives", selection: $emulator.configuration.floppyDrives) {
-                Text("Internal").tag(1)
-                Text("Internal and external").tag(2)
+            if emulator.configuration.mac.maxFloppyDrives > 1 {
+                Picker("Drives", selection: $emulator.configuration.floppyDrives) {
+                    Text("Internal").tag(1)
+                    Text("Internal and external").tag(2)
+                }
             }
             ForEach(0..<emulator.configuration.floppyDrives, id: \.self) { i in
                 Section(i == 0 ? "Internal drive" : "External drive") {
@@ -438,7 +440,7 @@ private struct DisplayPage: View {
             .pickerStyle(.radioGroup)
             LabeledContent("Screen", value: c.mac.display)
             Note("Whole pixels keeps every Mac pixel the same size.")
-            if c.mac == .iici { Note("Choose the number of colours in the Mac's own Control Panel, under Monitors.") }
+            if c.mac.colour { Note("Choose the number of colours in the Mac's own Control Panel, under Monitors.") }
         }
     }
 }

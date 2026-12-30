@@ -152,7 +152,7 @@ pub unsafe extern "C" fn fridge_check_rom(p: *const c_char, text: *mut c_char, s
 }
 #[no_mangle]
 pub unsafe extern "C" fn fridge_ram_sizes(model: u32, count: *mut usize) -> *const u32 {
-    let sizes = [Model::Plus, Model::Se30, Model::Iici].iter().find(|m| **m as u32 == model).map_or(&[][..], |m| m.ram_sizes());
+    let sizes = Model::ALL.iter().find(|m| **m as u32 == model).map_or(&[][..], |m| m.ram_sizes());
     *count = sizes.len();
     sizes.as_ptr()
 }

@@ -49,6 +49,7 @@ struct Configuration: Codable, Equatable {
             model = new
         }
         if !new.ramSizes.contains(ramKB) { ramKB = new.usualRAM }
+        floppyDrives = min(floppyDrives, new.maxFloppyDrives)
     }
 
     /// The lowest SCSI ID that is not taken. 7 is the Mac itself.
