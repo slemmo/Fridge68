@@ -5,10 +5,12 @@ pub mod floppy;
 pub mod gcr;
 pub mod iwm;
 pub mod keyboard;
+pub mod mfm;
 pub mod plus;
 pub mod rtc;
 pub mod scc;
 pub mod scsi;
+pub mod swim;
 pub mod via;
 
 pub use plus::MacPlus;

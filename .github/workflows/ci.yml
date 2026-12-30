@@ -1,7 +1,8 @@
 name: CI
+# Started by hand only: tests run on our own machines while the repository is
+# private, because hosted runners use up a limited monthly allowance.
 on:
-  push:
-  pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
