@@ -31,7 +31,7 @@ const EV_VIA2: usize = 1;
 const EV_IO: usize = 2;
 
 /// Our own declaration ROM, built from tools/se30video.
-const VIDEO_ROM: &[u8; 0x2000] = include_bytes!("se30video.rom");
+const VIDEO_ROM: &[u8; 0x2000] = include_bytes!("se30video.bin");
 
 pub struct Se30Bus {
     pub now: u64,
