@@ -107,6 +107,11 @@ final class Emulator: ObservableObject {
     }
 
     func start() {
+        let rom = Self.checkROM(configuration.rom)
+        guard rom.ok else {
+            error = rom.message
+            return
+        }
         stop()
         do {
             let s = try Session(configuration)
@@ -182,7 +187,7 @@ final class Emulator: ObservableObject {
     func eject(_ drive: Int) { if let s = session { fridge_eject(s.handle, UInt32(drive)) } }
 
     /// The ROM's name, or what is wrong with it.
-    static func checkROM(_ path: String) -> (ok: Bool, message: String) {
+    nonisolated static func checkROM(_ path: String) -> (ok: Bool, message: String) {
         if path.isEmpty { return (false, "Choose your Mac Plus ROM file.") }
         let (ok, message) = text { fridge_check_rom(path, $0, $1) }
         return (ok, message)

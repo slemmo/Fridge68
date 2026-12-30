@@ -36,7 +36,8 @@ This needs macOS 13 or later, Rust, and Xcode or its command line tools. Choose
 your ROM and a startup floppy or hard disk, then Start. Click the screen to give
 the Mac the mouse, Control-Option to get it back, and F12 for the settings.
 
-The app has not been compiled yet, so expect errors.
+If the compiler reports a redefinition of `SwiftBridging`, an old file is left in
+the command line tools. Reinstall them.
 
 ## Layout
 

@@ -3,13 +3,16 @@
 # its command line tools.
 set -e
 cd "$(dirname "$0")/.."
-root=$PWD
 export MACOSX_DEPLOYMENT_TARGET=13.0
 cargo build --release -p fridge-ffi
-# SwiftPM does not notice a changed engine, so always link again.
-rm -f app/.build/release/Fridge68
-swift build --package-path app -c release -Xlinker "-L$root/target/release"
-bin=$(swift build --package-path app -c release --show-bin-path)
+# Call the compiler directly: SwiftPM breaks when updates of the command line
+# tools leave old files behind. SWIFTFLAGS can hold extra options.
+bin=app/.build/direct
+mkdir -p "$bin"
+swiftc -O -wmo -swift-version 5 -target "$(uname -m)-apple-macosx$MACOSX_DEPLOYMENT_TARGET" \
+    -module-name Fridge68 -module-cache-path app/.build/cache $SWIFTFLAGS \
+    -I app/Sources/CFridge/include app/Sources/Fridge68/*.swift \
+    -L target/release -lfridge_ffi -o "$bin/Fridge68"
 app=build/Fridge68.app
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"

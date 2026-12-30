@@ -155,6 +155,27 @@ private struct FileRow: View {
     }
 }
 
+/// Says which ROM a file is. Reads it in the background, because macOS can hold
+/// up the first access to a drive until the user allows it.
+private struct ROMStatus: View {
+    let path: String
+    @State private var rom: (ok: Bool, message: String)?
+
+    var body: some View {
+        Label(
+            rom?.message ?? "Checking the ROM…",
+            systemImage: rom.map { $0.ok ? "checkmark.circle" : "exclamationmark.triangle" } ?? "clock"
+        )
+        .foregroundStyle(rom.map { $0.ok ? Color.green : .orange } ?? .secondary)
+        .task(id: path) {
+            rom = nil
+            let path = path
+            let result = await Task.detached { Emulator.checkROM(path) }.value
+            if !Task.isCancelled { rom = result }
+        }
+    }
+}
+
 @MainActor
 enum Panels {
     static func open(path: String = "") -> URL? {
@@ -189,7 +210,6 @@ private struct AboutPage: View {
 
 private struct MachinePage: View {
     @ObservedObject var emulator: Emulator
-    private var rom: (ok: Bool, message: String) { Emulator.checkROM(emulator.configuration.rom) }
 
     var body: some View {
         Page {
@@ -199,8 +219,7 @@ private struct MachinePage: View {
             }
             Section {
                 FileRow(title: "ROM", path: emulator.configuration.rom) { emulator.configuration.rom = $0.path }
-                Label(rom.message, systemImage: rom.ok ? "checkmark.circle" : "exclamationmark.triangle")
-                    .foregroundStyle(rom.ok ? .green : .orange)
+                ROMStatus(path: emulator.configuration.rom)
                 FileRow(
                     title: "Startup floppy", path: emulator.configuration.floppies[0].path,
                     choose: { emulator.configuration.floppies[0].path = $0.path },
@@ -275,12 +294,10 @@ private struct SpeedPage: View {
 private struct MemoryPage: View {
     @Binding var c: Configuration
     var body: some View {
-        let rom = Emulator.checkROM(c.rom)
         Page {
             Section {
                 FileRow(title: "ROM", path: c.rom) { c.rom = $0.path }
-                Label(rom.message, systemImage: rom.ok ? "checkmark.circle" : "exclamationmark.triangle")
-                    .foregroundStyle(rom.ok ? .green : .orange)
+                ROMStatus(path: c.rom)
             }
             Section {
                 Picker("Memory", selection: $c.ramKB) {
@@ -380,6 +397,8 @@ private struct HardDiskPage: View {
             Toggle("Read only", isOn: Binding(
                 get: { disk.readOnly }, set: { on in change(disk) { $0.readOnly = on } }))
                 .toggleStyle(.checkbox)
+                .fixedSize()
+            Text("SCSI ID").fixedSize()
             Picker("SCSI ID", selection: Binding(
                 get: { disk.scsiID }, set: { id in change(disk) { $0.scsiID = id } })) {
                 ForEach(0..<7, id: \.self) { id in
@@ -388,6 +407,7 @@ private struct HardDiskPage: View {
                     }
                 }
             }
+            .labelsHidden() // in a form, a picker with a label takes the whole row
             .fixedSize()
             Button("Remove") { emulator.configuration.hardDisks.removeAll { $0.id == disk.id } }
         }
