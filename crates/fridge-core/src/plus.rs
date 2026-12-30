@@ -5,7 +5,9 @@
 //! 22.25 kHz sound and the VIA's E clock (10 clocks) follow from the one count.
 
 use crate::iwm::Iwm;
+use crate::iwm::Drive;
 use crate::keyboard::{Keyboard, Wire};
+use crate::machine::{Machine, Picture, BLACK_ON_WHITE};
 use crate::rtc::Rtc;
 use crate::scc::Scc;
 use crate::scsi::Scsi;
@@ -149,6 +151,92 @@ impl MacPlus {
     /// Mouse movement that has not reached the Mac yet.
     pub fn mouse_pending(&self) -> bool {
         self.bus.mouse != [0; 2]
+    }
+}
+
+impl Machine for MacPlus {
+    fn clock_hz(&self) -> u64 {
+        CLOCK_HZ
+    }
+    fn now(&self) -> u64 {
+        self.bus.now
+    }
+    fn frames(&self) -> u64 {
+        self.bus.frames
+    }
+    fn frame_clocks(&self) -> u64 {
+        FRAME
+    }
+    fn instructions(&self) -> u64 {
+        self.cpu.instructions
+    }
+    fn step(&mut self) {
+        self.cpu.step(&mut self.bus);
+    }
+    fn run_frame(&mut self) {
+        MacPlus::run_frame(self);
+    }
+    fn reset(&mut self) {
+        MacPlus::reset(self);
+    }
+
+    fn picture(&self) -> Picture<'_> {
+        Picture {
+            width: WIDTH,
+            height: HEIGHT,
+            depth: 1,
+            row_bytes: WIDTH / 8,
+            pixels: &self.bus.screen,
+            palette: &BLACK_ON_WHITE,
+        }
+    }
+    fn audio(&mut self) -> &mut Vec<i16> {
+        &mut self.bus.audio
+    }
+
+    fn key(&mut self, code: u8, down: bool) {
+        MacPlus::key(self, code, down);
+    }
+    fn move_mouse(&mut self, dx: i32, dy: i32) {
+        MacPlus::move_mouse(self, dx, dy);
+    }
+    fn mouse_pending(&self) -> bool {
+        MacPlus::mouse_pending(self)
+    }
+    fn set_button(&mut self, down: bool) {
+        self.bus.mouse_button = down;
+    }
+    fn release_input(&mut self) {
+        MacPlus::release_input(self);
+    }
+
+    fn drives(&mut self) -> &mut [Drive; 2] {
+        &mut self.bus.iwm.drives
+    }
+    fn scsi(&mut self) -> &mut Scsi {
+        &mut self.bus.scsi
+    }
+    fn rtc(&mut self) -> &mut Rtc {
+        &mut self.bus.rtc
+    }
+
+    fn ram(&self) -> &[u8] {
+        &self.bus.ram
+    }
+    fn pc(&self) -> u32 {
+        self.cpu.instruction_address()
+    }
+    fn describe(&self) -> String {
+        let c = &self.cpu;
+        format!(
+            "pc {:06x} sr {:04x} halted {} stopped {}\nd {:08x?}\na {:08x?}",
+            c.instruction_address(),
+            c.sr(),
+            c.is_halted(),
+            c.is_stopped(),
+            c.d,
+            c.a
+        )
     }
 }
 

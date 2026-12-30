@@ -11,6 +11,11 @@ const MS: u64 = 7834;
 /// ROM's recalibration waits 12 ms per step, halved to 6 ms for double-sided
 /// drives, and then fails with cantStepErr if the step is not finished.
 const STEP_TIME: u64 = 5 * MS;
+/// A SuperDrive takes the next step command soon after the last one: the SE/30
+/// ROM gives up after about 1 ms. It reports the end of the movement with its
+/// ready line instead. Both times are estimates.
+const SUPERDRIVE_STEP_TIME: u64 = MS / 2;
+const SUPERDRIVE_SETTLE: u64 = 8 * MS;
 const SPIN_UP: u64 = 400 * MS;
 
 #[derive(Debug, Default)]
@@ -85,7 +90,10 @@ impl Drive {
             0b1000 => self.outward = true,
             0b0010 => {
                 self.track = if self.outward { self.track.saturating_sub(1) } else { (self.track + 1).min(79) };
-                self.step_done_at = now + STEP_TIME;
+                self.step_done_at = now + if self.superdrive { SUPERDRIVE_STEP_TIME } else { STEP_TIME };
+                if self.superdrive {
+                    self.ready_at = self.ready_at.max(now + SUPERDRIVE_SETTLE);
+                }
             }
             0b0100 => {
                 if !self.motor {

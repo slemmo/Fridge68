@@ -121,7 +121,14 @@ impl Scsi {
     fn phase_match(&self) -> bool {
         self.phase.lines() == self.tcr & 7
     }
-    fn drq(&self) -> bool {
+    pub fn irq(&self) -> bool {
+        self.irq
+    }
+    /// A pseudo-DMA access would not have to wait.
+    pub fn ready(&self) -> bool {
+        self.dma_ready()
+    }
+    pub fn drq(&self) -> bool {
         self.sent || self.dma_ready()
     }
     /// A pseudo-DMA access now would move a byte across the bus.

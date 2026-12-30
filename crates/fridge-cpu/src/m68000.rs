@@ -536,8 +536,7 @@ impl M68000 {
                 self.v = if count >= bits {
                     v != 0
                 } else {
-                    let top = !(m >> (count + 1)) & m;
-                    let top = if count + 1 >= 32 { m } else { top };
+                    let top = if count + 1 >= 32 { m } else { !(m >> (count + 1)) & m };
                     let t = v & top;
                     t != 0 && t != top
                 };
