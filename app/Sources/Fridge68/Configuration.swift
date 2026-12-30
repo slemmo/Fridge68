@@ -27,6 +27,8 @@ struct Configuration: Codable, Equatable {
     /// Names the file with the Mac's parameter RAM.
     var id = UUID()
     var name = "Macintosh Plus"
+    /// Follows the ROM. Missing in files from before there was a choice.
+    var model: MacModel?
     var rom = ""
     var ramKB = 4096
     var floppyDrives = 1
@@ -37,7 +39,17 @@ struct Configuration: Codable, Equatable {
     var volume = 0.7
     var mouseSpeed = 1.0
 
-    static let ramSizes = [1024, 2048, 2560, 4096]
+    var mac: MacModel { model ?? .plus }
+
+    /// Change to another Mac, keeping what fits it.
+    mutating func become(_ new: MacModel) {
+        if model != new {
+            if MacModel.allCases.contains(where: { $0.name == name }) { name = new.name }
+            if mac != new { ramKB = new.usualRAM }
+            model = new
+        }
+        if !new.ramSizes.contains(ramKB) { ramKB = new.usualRAM }
+    }
 
     /// The lowest SCSI ID that is not taken. 7 is the Mac itself.
     var freeSCSIID: Int? {
@@ -64,7 +76,10 @@ enum ConfigurationStore {
         return folder.appendingPathComponent("Configurations").appendingPathComponent(String(safe) + ".json")
     }
     static func parameterRAM(_ configuration: Configuration) -> URL {
-        folder.appendingPathComponent("Parameter RAM").appendingPathComponent(configuration.id.uuidString)
+        // Each model keeps different things there.
+        let model = configuration.mac == .plus ? "" : "-\(configuration.mac)"
+        return folder.appendingPathComponent("Parameter RAM")
+            .appendingPathComponent(configuration.id.uuidString + model)
     }
 
     static func names() -> [String] {

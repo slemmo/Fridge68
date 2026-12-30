@@ -97,7 +97,14 @@ final class Emulator: ObservableObject {
     @Published private(set) var paused = false
     @Published var error: String?
 
+    /// What the chosen ROM file is. Nil while it is being read.
+    @Published private(set) var rom: ROMCheck?
+    /// Called when the Mac has switched itself off.
+    var switchedOff: () -> Void = {}
+
     private var timer: Timer?
+
+    init() { identifyROM() }
 
     /// Hardware settings that only a restart brings into effect.
     var needsRestart: Bool {
@@ -108,7 +115,8 @@ final class Emulator: ObservableObject {
 
     func start() {
         let rom = Self.checkROM(configuration.rom)
-        guard rom.ok else {
+        adopt(rom)
+        guard rom.model != nil else {
             error = rom.message
             return
         }
@@ -160,9 +168,47 @@ final class Emulator: ObservableObject {
             let (any, message) = text { fridge_message(h, $0, $1) }
             if any { error = message }
         }
+        if new.powered_off != 0 {
+            stop()
+            switchedOff()
+        }
+    }
+
+    /// Look at the chosen ROM in the background, because macOS can hold up the
+    /// first access to a drive until the user allows it.
+    private func identifyROM() {
+        rom = nil
+        let path = configuration.rom
+        Task {
+            let result = await Task.detached { Self.checkROM(path) }.value
+            if configuration.rom == path { adopt(result) }
+        }
+    }
+    private func adopt(_ result: ROMCheck) {
+        rom = result
+        if let model = result.model {
+            ROMFiles.remember(result)
+            var c = configuration
+            c.become(model)
+            if c != configuration { configuration = c }
+        }
+    }
+    /// Switch to another Mac, with a ROM for it if one can be found.
+    func choose(_ model: MacModel) {
+        guard model != configuration.mac || rom?.model != model else { return }
+        let old = configuration.rom
+        var c = configuration
+        c.become(model)
+        c.rom = ""
+        configuration = c
+        Task {
+            let found = await Task.detached { ROMFiles.find(model, near: old) }.value
+            if let found, configuration.mac == model, configuration.rom.isEmpty { configuration.rom = found.path }
+        }
     }
 
     private func apply(old: Configuration) {
+        if old.rom != configuration.rom { identifyROM() }
         guard let s = session else { return }
         if old.volume != configuration.volume { s.setVolume(configuration.volume) }
         if old.speed != configuration.speed { fridge_speed(s.handle, UInt32(configuration.speed.rawValue)) }
@@ -186,11 +232,11 @@ final class Emulator: ObservableObject {
     }
     func eject(_ drive: Int) { if let s = session { fridge_eject(s.handle, UInt32(drive)) } }
 
-    /// The ROM's name, or what is wrong with it.
-    nonisolated static func checkROM(_ path: String) -> (ok: Bool, message: String) {
-        if path.isEmpty { return (false, "Choose your Mac Plus ROM file.") }
-        let (ok, message) = text { fridge_check_rom(path, $0, $1) }
-        return (ok, message)
+    /// Which Mac a ROM is for and its name, or what is wrong with it.
+    nonisolated static func checkROM(_ path: String) -> ROMCheck {
+        if path.isEmpty { return ROMCheck(path: path, message: "Choose the ROM file of your Mac.") }
+        let (model, message) = text { fridge_check_rom(path, $0, $1) }
+        return ROMCheck(path: path, model: MacModel(rawValue: model), message: message)
     }
     /// Whether the running Mac uses this file.
     func isInUse(_ path: String) -> Bool {
