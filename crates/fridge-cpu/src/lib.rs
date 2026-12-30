@@ -5,9 +5,13 @@
 //! advances machine time. That keeps device timing exact without the CPU
 //! knowing about any device.
 
+pub mod float80;
 pub mod m68000;
+pub mod m68030;
+mod transcendental;
 
 pub use m68000::M68000;
+pub use m68030::{Bus32, M68030};
 
 /// Function code lines (FC2..FC0) driven during a bus cycle.
 pub mod fc {
