@@ -10,9 +10,9 @@ cargo build --release -q -p fridge-cli
 t=$(mktemp -d)
 trap 'rm -r "$t"' EXIT
 # Megabytes of memory, and the drives this Mac has.
-case $(wc -c <"$rom") in
-    131072) ram=1 kinds="floppy scsi" ;;
-    1048576) ram=8 kinds="floppy hd-floppy scsi" ;;
+case $(od -An -tx1 -N4 "$rom" | tr -d ' ') in
+    4d1e* | 4d1f8172 | b2e362a8) ram=1 kinds="floppy scsi" ;;
+    b306e171 | a49f9914) ram=1 kinds="floppy hd-floppy scsi" ;;
     *) ram=8 kinds="floppy hd-floppy scsi" ;;
 esac
 for kind in $kinds; do

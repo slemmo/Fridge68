@@ -4,6 +4,9 @@ import Foundation
 /// The Macs the engine can emulate. The ROM file decides which one runs.
 enum MacModel: UInt32, Codable, CaseIterable, Identifiable {
     case plus = 1
+    case se = 5
+    case seFDHD = 6
+    case classic = 7
     case se30 = 2
     case iici = 3
     case quadra800 = 4
@@ -12,6 +15,9 @@ enum MacModel: UInt32, Codable, CaseIterable, Identifiable {
     var name: String {
         switch self {
         case .plus: "Macintosh Plus"
+        case .se: "Macintosh SE"
+        case .seFDHD: "Macintosh SE FDHD"
+        case .classic: "Macintosh Classic"
         case .se30: "Macintosh SE/30"
         case .iici: "Macintosh IIci"
         case .quadra800: "Quadra 800"
@@ -19,7 +25,7 @@ enum MacModel: UInt32, Codable, CaseIterable, Identifiable {
     }
     var processor: String {
         switch self {
-        case .plus: "68000 at 7.83 MHz"
+        case .plus, .se, .seFDHD, .classic: "68000 at 7.83 MHz"
         case .se30: "68030 at 15.67 MHz, with 68882"
         case .iici: "68030 at 25 MHz, with 68882"
         case .quadra800: "68040 at 33 MHz"
@@ -34,13 +40,13 @@ enum MacModel: UInt32, Codable, CaseIterable, Identifiable {
             : "Built-in black and white screen, 512 by 342 pixels"
     }
     /// Takes 1.44 MB floppies.
-    var superDrive: Bool { self != .plus }
+    var superDrive: Bool { self != .plus && self != .se }
     var maxFloppyDrives: Int { self == .quadra800 ? 1 : 2 }
     var romKB: Int {
         switch self {
         case .plus: 128
-        case .se30: 256
-        case .iici: 512
+        case .se, .seFDHD, .se30: 256
+        case .classic, .iici: 512
         case .quadra800: 1024
         }
     }
@@ -52,7 +58,7 @@ enum MacModel: UInt32, Codable, CaseIterable, Identifiable {
     /// The most that System 6 can use. The Quadra needs System 7.1 or later.
     var usualRAM: Int {
         switch self {
-        case .plus: 4096
+        case .plus, .se, .seFDHD, .classic: 4096
         case .se30, .iici: 8192
         case .quadra800: 32768
         }

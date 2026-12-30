@@ -11,7 +11,15 @@
 
 typedef struct FridgeSession FridgeSession;
 
-typedef enum { FridgeModelPlus = 1, FridgeModelSE30 = 2, FridgeModelIIci = 3, FridgeModelQuadra800 = 4 } FridgeModel;
+typedef enum {
+    FridgeModelPlus = 1,
+    FridgeModelSE30 = 2,
+    FridgeModelIIci = 3,
+    FridgeModelQuadra800 = 4,
+    FridgeModelSE = 5,
+    FridgeModelSEFDHD = 6,
+    FridgeModelClassic = 7,
+} FridgeModel;
 
 typedef struct {
     const char *path;

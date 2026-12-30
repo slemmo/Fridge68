@@ -167,7 +167,11 @@ impl Swim {
 
     /// SEL as the drive sees it.
     fn sel(&self, via: bool) -> bool {
-        if self.setup & 1 != 0 { self.mode & HDSEL != 0 } else { via }
+        if self.setup & 1 != 0 {
+            self.mode & HDSEL != 0
+        } else {
+            via
+        }
     }
     fn lines(&mut self, _sel: bool, now: u64) {
         let on = self.mode & MOTOR != 0;
@@ -206,7 +210,7 @@ impl Swim {
     }
 
     fn cells(&self) -> u64 {
-        let d = &self.iwm.drives[(self.mode & 4 != 0) as usize];
+        let d = &self.iwm.drives[self.iwm.selected()];
         mfm::track_bytes(d.disk.as_ref().map_or(18, |f| f.mfm_sectors())) as u64
     }
     fn cell_at(&self, now: u64) -> u64 {
@@ -222,7 +226,7 @@ impl Swim {
         let to = self.cell_at(now);
         let from = std::mem::replace(&mut self.cell, to);
         let side = self.sel(sel) as usize;
-        let d = (self.mode & 4 != 0) as usize;
+        let d = self.iwm.selected();
         if self.mode & WRITE != 0 {
             for c in from..to {
                 let Some(b) = self.next_out() else {

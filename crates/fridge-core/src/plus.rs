@@ -223,7 +223,7 @@ impl Machine for MacPlus {
     }
 
     fn drives(&mut self) -> &mut [Drive; 2] {
-        &mut self.bus.iwm.drives
+        self.bus.iwm.drives.first_chunk_mut().unwrap()
     }
     fn scsi(&mut self) -> &mut Scsi {
         &mut self.bus.scsi

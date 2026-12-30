@@ -1,6 +1,6 @@
 //! The Macs that can be emulated, and how to tell their ROMs apart.
 
-use crate::{MacIici, MacPlus, MacQuadra800, MacSe30, Machine};
+use crate::{MacIici, MacPlus, MacQuadra800, MacSe, MacSe30, Machine};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Model {
@@ -8,27 +8,36 @@ pub enum Model {
     Se30 = 2,
     Iici = 3,
     Quadra800 = 4,
+    Se = 5,
+    SeFdhd = 6,
+    Classic = 7,
 }
 
 /// Checksum, model, description.
-const ROMS: [(u32, Model, &str); 6] = [
+const ROMS: [(u32, Model, &str); 9] = [
     (0x4d1e_eee1, Model::Plus, "Mac Plus ROM version 1"),
     (0x4d1e_eae1, Model::Plus, "Mac Plus ROM version 2"),
     (0x4d1f_8172, Model::Plus, "Mac Plus ROM version 3"),
+    (0xb2e3_62a8, Model::Se, "Mac SE ROM"),
+    (0xb306_e171, Model::SeFdhd, "Mac SE FDHD ROM (also called SE SuperDrive)"),
+    (0xa49f_9914, Model::Classic, "Mac Classic ROM"),
     (0x9722_1136, Model::Se30, "SE/30 ROM (also used in the IIx and IIcx)"),
     (0x368c_adfe, Model::Iici, "Mac IIci ROM"),
     (0xf1ac_ad13, Model::Quadra800, "Quadra 800 ROM (also used in the Centris 610 and 650)"),
 ];
 
 impl Model {
-    pub const ALL: [Self; 4] = [Self::Plus, Self::Se30, Self::Iici, Self::Quadra800];
+    pub const ALL: [Self; 7] =
+        [Self::Plus, Self::Se, Self::SeFdhd, Self::Classic, Self::Se30, Self::Iici, Self::Quadra800];
     /// Which Mac a ROM is for, after checking its built-in checksum.
     pub fn of_rom(rom: &[u8]) -> Result<(Self, &'static str), String> {
         let stored = rom.first_chunk().map_or(0, |b| u32::from_be_bytes(*b));
         let Some(&(_, model, name)) = ROMS.iter().find(|r| r.0 == stored) else {
             return Err("This is not a ROM of a Mac that Fridge68 can emulate yet.".into());
         };
-        let sum = rom[4..].chunks_exact(2).fold(0u32, |s, w| s.wrapping_add(u16::from_be_bytes([w[0], w[1]]) as u32));
+        // The second half of a Classic's ROM is a disk, and does not count.
+        let counted = &rom[4..if model == Model::Classic { rom.len().min(0x4_0000) } else { rom.len() }];
+        let sum = counted.chunks_exact(2).fold(0u32, |s, w| s.wrapping_add(u16::from_be_bytes([w[0], w[1]]) as u32));
         if sum != stored || rom.len() != model.rom_size() {
             return Err(format!("{name}, but the file is damaged."));
         }
@@ -37,8 +46,8 @@ impl Model {
     fn rom_size(self) -> usize {
         match self {
             Self::Plus => 0x2_0000,
-            Self::Se30 => 0x4_0000,
-            Self::Iici => 0x8_0000,
+            Self::Se | Self::SeFdhd | Self::Se30 => 0x4_0000,
+            Self::Classic | Self::Iici => 0x8_0000,
             Self::Quadra800 => 0x10_0000,
         }
     }
@@ -46,7 +55,7 @@ impl Model {
     pub fn ram_sizes(self) -> &'static [u32] {
         const M: u32 = 1024;
         match self {
-            Self::Plus => &[M, 2 * M, 2560, 4 * M],
+            Self::Plus | Self::Se | Self::SeFdhd | Self::Classic => &[M, 2 * M, 2560, 4 * M],
             Self::Se30 => {
                 &[M, 2 * M, 4 * M, 5 * M, 8 * M, 16 * M, 17 * M, 20 * M, 32 * M, 64 * M, 68 * M, 80 * M, 128 * M]
             }
@@ -72,6 +81,7 @@ impl Model {
     pub fn build(self, rom: Vec<u8>, ram_size: usize) -> Result<Box<dyn Machine>, String> {
         Ok(match self {
             Self::Plus => Box::new(MacPlus::new(rom, ram_size)?),
+            Self::Se | Self::SeFdhd | Self::Classic => Box::new(MacSe::new(self, rom, ram_size)?),
             Self::Se30 => Box::new(MacSe30::new(rom, ram_size)?),
             Self::Iici => Box::new(MacIici::new(rom, ram_size)?),
             Self::Quadra800 => Box::new(MacQuadra800::new(rom, ram_size)?),

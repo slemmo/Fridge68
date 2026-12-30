@@ -322,7 +322,7 @@ impl Machine for MacIici {
     }
 
     fn drives(&mut self) -> &mut [Drive; 2] {
-        &mut self.bus.io.swim.iwm.drives
+        self.bus.io.swim.iwm.drives.first_chunk_mut().unwrap()
     }
     fn scsi(&mut self) -> &mut Scsi {
         &mut self.bus.io.scsi

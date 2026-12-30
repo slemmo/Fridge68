@@ -77,6 +77,16 @@ impl Io {
             due,
         }
     }
+    /// The compact Macs with a 68000 make sound without one.
+    pub fn no_sound_chip(&mut self) {
+        self.due[SOUND] = u64::MAX;
+    }
+    pub fn push_sample(&mut self, v: i16) {
+        self.audio.push(v);
+        if self.audio.len() > 1 << 20 {
+            self.audio.clear(); // 47 seconds unread: nobody is listening
+        }
+    }
     pub fn reset(&mut self, now: u64) {
         self.via1.reset();
         self.scc.reset();
@@ -134,10 +144,7 @@ impl Io {
                         Some(e) => e.sample((HZ / SAMPLE) as u32),
                         None => self.asc.sample(),
                     };
-                    self.audio.push(s);
-                    if self.audio.len() > 1 << 20 {
-                        self.audio.clear(); // 47 seconds unread: nobody is listening
-                    }
+                    self.push_sample(s);
                     self.asc_changed();
                     self.due[SOUND] = at + SAMPLE;
                 }
