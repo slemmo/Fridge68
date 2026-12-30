@@ -237,14 +237,14 @@ fn perform(mac: &mut dyn Machine, act: &str, out: &Path, write: bool) {
             let goal = [n(x), n(y)];
             for _ in 0..4000 {
                 // The Mac keeps the pointer's position at 0x830, vertical first.
-                let r = mac.ram();
-                let at = [0x832, 0x830].map(|a| i16::from_be_bytes([r[a], r[a + 1]]) as i32);
+                let r = mac.ram_at(0x830);
+                let at = [2, 0].map(|a| i16::from_be_bytes([r[a], r[a + 1]]) as i32);
                 if at == goal {
                     return;
                 }
                 let step = |i: usize| {
                     let d: i32 = goal[i] - at[i];
-                    d.signum() * if d.abs() > 12 { 8 } else { 2 }
+                    d.signum() * if d.abs() > 12 { 8 } else { d.abs().min(2) }
                 };
                 mac.move_mouse(step(0), step(1));
                 wait(mac, 2);
