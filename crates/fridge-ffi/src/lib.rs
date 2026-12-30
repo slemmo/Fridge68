@@ -102,7 +102,11 @@ pub unsafe extern "C" fn fridge_pause(s: *mut Session, paused: bool) {
 }
 #[no_mangle]
 pub unsafe extern "C" fn fridge_speed(s: *mut Session, speed: u32) {
-    (*s).send(Command::Speed(if speed == 1 { Speed::Unlimited } else { Speed::Exact }));
+    (*s).send(Command::Speed(match speed {
+        1 => Speed::Unlimited,
+        2 => Speed::Accelerated,
+        _ => Speed::Exact,
+    }));
 }
 #[no_mangle]
 pub unsafe extern "C" fn fridge_insert(s: *mut Session, drive: u32, p: *const c_char, read_only: bool) {

@@ -14,6 +14,7 @@ pub mod keyboard;
 pub mod machine;
 pub mod mfm;
 pub mod model;
+pub mod pace;
 pub mod plus;
 pub mod quadra800;
 pub mod rtc;

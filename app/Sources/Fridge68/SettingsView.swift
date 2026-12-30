@@ -281,12 +281,16 @@ private struct SpeedPage: View {
             LabeledContent("Processor", value: c.mac.processor)
             Picker("Speed", selection: $c.speed) {
                 Text("Exact speed of the original Mac").tag(MachineSpeed.exact)
+                Text("Accelerated processor").tag(MachineSpeed.accelerated)
                 Text("Unlimited").tag(MachineSpeed.unlimited)
             }
             .pickerStyle(.radioGroup)
             Note(
+                "Accelerated speeds up only the processor, as far as this computer allows. Sound, screen and clock keep "
+                    + "their normal speed. Old games may run too fast.")
+            Note(
                 "Unlimited runs the whole Mac as fast as possible, so its clock runs fast too and there is no sound. "
-                    + "It is useful for long installs. A mode that speeds up only the processor will come later.")
+                    + "It is useful for long installs.")
         }
     }
 }

@@ -7,6 +7,7 @@
 
 int main(int argc, char **argv) {
     assert(argc == 3);
+    setbuf(stdout, NULL);
     char text[200];
     assert(fridge_check_rom(argv[1], text, sizeof text));
     puts(text);
@@ -42,6 +43,11 @@ int main(int argc, char **argv) {
     assert(fridge_message(s, text, sizeof text));
     puts(text);
     assert(!fridge_message(s, text, sizeof text));
+    fridge_speed(s, FridgeSpeedAccelerated);
+    sleep(2);
+    st = fridge_status(s);
+    printf("%.0f%%, processor %.1f times as fast\n", st.speed_percent, st.acceleration);
+    assert(st.speed_percent > 95 && st.speed_percent < 105 && st.acceleration > 1);
     fridge_stop(s);
     return 0;
 }

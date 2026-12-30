@@ -6,6 +6,7 @@
 use crate::io::{self, Io};
 use crate::iwm::Drive;
 use crate::machine::{Machine, Picture};
+use crate::pace::{self, Pace};
 use crate::rtc::Rtc;
 use crate::scsi::Scsi;
 use crate::se30::{get, put};
@@ -146,6 +147,7 @@ impl Vdac {
 
 pub struct IiciBus {
     pub now: u64,
+    pace: Pace,
     next: u64,
     due: [u64; 2],
 
@@ -196,6 +198,7 @@ impl MacIici {
             .ok_or("a Macintosh IIci takes 1, 2, 4, 5, 8, 16, 17, 20, 32, 64, 65, 68, 80 or 128 MB of memory")?;
         let mut bus = IiciBus {
             now: 0,
+            pace: Pace::default(),
             next: 0,
             due: [line_end(0), u64::MAX],
             ram: vec![0; ram_size],
@@ -258,6 +261,9 @@ impl Machine for MacIici {
     }
     fn instructions(&self) -> u64 {
         self.cpu.instructions
+    }
+    fn set_pace(&mut self, step: u32) {
+        self.bus.pace.set(step);
     }
     fn step(&mut self) {
         self.cpu.step(&mut self.bus);
@@ -382,6 +388,16 @@ impl IiciBus {
             self.events();
         }
     }
+    /// Time that the processor and memory take.
+    #[inline(always)]
+    fn cpu(&mut self, clocks: u64) {
+        let t = self.pace.time(self.now, clocks);
+        self.pass(t);
+    }
+    /// The original speed returns for some microseconds.
+    fn hold(&mut self, micros: u64) {
+        self.pace.hold(self.now + micros * CLOCK_HZ / 1_000_000);
+    }
     #[cold]
     #[inline(never)]
     fn events(&mut self) {
@@ -437,7 +453,7 @@ impl IiciBus {
     /// Bank A is taken while the RBV fetches.
     #[inline(always)]
     fn wait_for_video(&mut self) {
-        if self.fetch_rate == 0 {
+        if self.fetch_rate == 0 || self.pace.fast(self.now) {
             return;
         }
         let t = self.now - self.line_start;
@@ -477,6 +493,11 @@ impl IiciBus {
     fn io(&mut self, addr: u32, write: Option<u8>) -> Result<u8, BusError> {
         let a = addr & 0x3_ffff;
         let reg = (a >> 9) as u8 & 15;
+        self.hold(match a >> 13 {
+            0 => pace::after_via(reg, write.is_some()),
+            11 => pace::AFTER_FLOPPY,
+            _ => pace::AFTER_CHIP,
+        });
         let window = a >> 13;
         if window == 0 {
             return Ok(self.via1_access(reg, write));
@@ -570,7 +591,7 @@ impl Bus32 for IiciBus {
         if rom || self.overlay && addr < 0x4000_0000 {
             // The first access to the ROM's own place ends the overlay.
             self.overlay &= !rom;
-            self.pass(ROM_READ);
+            self.cpu(ROM_READ);
             return Ok(get(&self.rom, addr as usize & 0x7_ffff, size));
         }
         if addr < 0x4000_0000 {
@@ -578,7 +599,7 @@ impl Bus32 for IiciBus {
                 if i < self.bank_a {
                     self.wait_for_video();
                 }
-                self.pass(RAM_READ);
+                self.cpu(RAM_READ);
                 return Ok(get(&self.ram, i, size));
             }
         }
@@ -591,7 +612,7 @@ impl Bus32 for IiciBus {
                 if i < self.bank_a {
                     self.wait_for_video();
                 }
-                self.pass(RAM_WRITE);
+                self.cpu(RAM_WRITE);
                 put(&mut self.ram, i, size, data);
                 return Ok(());
             }
@@ -610,12 +631,12 @@ impl Bus32 for IiciBus {
         if i < self.bank_a {
             self.wait_for_video();
         }
-        self.pass(BURST);
+        self.cpu(BURST);
         Some([0, 4, 8, 12].map(|o| get(&self.ram, i + o, 4)))
     }
     #[inline]
     fn idle(&mut self, clocks: u32) {
-        self.pass(clocks as u64);
+        self.cpu(clocks as u64);
     }
     #[inline]
     fn now(&self) -> u64 {

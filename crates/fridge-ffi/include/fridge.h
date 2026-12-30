@@ -40,9 +40,14 @@ typedef struct {
     FridgeDriveStatus drives[2];
     uint8_t paused, halted;
     uint8_t powered_off;          // the Mac has switched itself off
+    float acceleration;           // how many times as fast the processor runs
 } FridgeStatus;
 
-typedef enum { FridgeSpeedExact = 0, FridgeSpeedUnlimited = 1 } FridgeSpeed;
+typedef enum {
+    FridgeSpeedExact = 0,
+    FridgeSpeedUnlimited = 1,   // the whole Mac, without sound
+    FridgeSpeedAccelerated = 2, // only the processor
+} FridgeSpeed;
 
 // Start a Mac. Returns NULL and a message in `error` on failure.
 FridgeSession *fridge_start(const FridgeConfig *config, char *error, size_t error_size);

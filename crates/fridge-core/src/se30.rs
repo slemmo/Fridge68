@@ -6,6 +6,7 @@
 use crate::io::{self, Io};
 use crate::iwm::Drive;
 use crate::machine::{Machine, Picture, BLACK_ON_WHITE};
+use crate::pace::{self, Pace};
 use crate::rtc::Rtc;
 use crate::scsi::Scsi;
 use crate::via::{self, Effect, Via};
@@ -35,6 +36,7 @@ const VIDEO_ROM: &[u8; 0x2000] = include_bytes!("se30video.bin");
 
 pub struct Se30Bus {
     pub now: u64,
+    pace: Pace,
     next: u64,
     due: [u64; 3],
 
@@ -89,6 +91,7 @@ impl MacSe30 {
             .ok_or("a Macintosh SE/30 takes 1, 2, 4, 5, 8, 16, 17, 20, 32, 64, 68, 80 or 128 MB of memory")?;
         let mut bus = Se30Bus {
             now: 0,
+            pace: Pace::default(),
             next: 0,
             due: [u64::MAX; 3],
             ram: vec![0; ram_size],
@@ -132,6 +135,9 @@ impl Machine for MacSe30 {
     }
     fn instructions(&self) -> u64 {
         self.cpu.instructions
+    }
+    fn set_pace(&mut self, step: u32) {
+        self.bus.pace.set(step);
     }
     fn step(&mut self) {
         self.cpu.step(&mut self.bus);
@@ -241,6 +247,16 @@ impl Se30Bus {
         if self.now >= self.next {
             self.events();
         }
+    }
+    /// Time that the processor and memory take.
+    #[inline(always)]
+    fn cpu(&mut self, clocks: u64) {
+        let t = self.pace.time(self.now, clocks);
+        self.pass(t);
+    }
+    /// The original speed returns for some microseconds.
+    fn hold(&mut self, micros: u64) {
+        self.pace.hold(self.now + micros * CLOCK_HZ / 1_000_000);
     }
     #[cold]
     #[inline(never)]
@@ -366,6 +382,11 @@ impl Se30Bus {
         }
         let a = addr & 0x1_ffff;
         let reg = (a >> 9) as u8 & 15;
+        self.hold(match a >> 13 {
+            0 | 1 => pace::after_via(reg, write.is_some()),
+            11 => pace::AFTER_FLOPPY,
+            _ => pace::AFTER_CHIP,
+        });
         let v = match a >> 13 {
             0 => return Ok(self.via1_access(reg, write)),
             1 => return Ok(self.via2_access(reg, write)),
@@ -409,7 +430,11 @@ impl Se30Bus {
     #[inline(always)]
     fn ram_index(&self, addr: u32) -> Option<usize> {
         let a = addr as usize;
-        if a < self.flat { Some(a) } else { self.ram_mirror(a) }
+        if a < self.flat {
+            Some(a)
+        } else {
+            self.ram_mirror(a)
+        }
     }
     #[inline(never)]
     fn ram_mirror(&self, a: usize) -> Option<usize> {
@@ -497,12 +522,12 @@ impl Bus32 for Se30Bus {
     #[inline]
     fn read(&mut self, addr: u32, size: u32, _fc: u8) -> Result<u32, BusError> {
         if let Some(i) = self.rom_index(addr) {
-            self.pass(MEMORY);
+            self.cpu(MEMORY);
             return Ok(get(&self.rom, i, size));
         }
         if addr < 0x4000_0000 {
             if let Some(i) = self.ram_index(addr) {
-                self.pass(MEMORY);
+                self.cpu(MEMORY);
                 return Ok(get(&self.ram, i, size));
             }
         }
@@ -512,7 +537,7 @@ impl Bus32 for Se30Bus {
     fn write(&mut self, addr: u32, size: u32, _fc: u8, data: u32) -> Result<(), BusError> {
         if addr < 0x4000_0000 && !self.overlay {
             if let Some(i) = self.ram_index(addr) {
-                self.pass(MEMORY);
+                self.cpu(MEMORY);
                 put(&mut self.ram, i, size, data);
                 return Ok(());
             }
@@ -525,7 +550,7 @@ impl Bus32 for Se30Bus {
     }
     #[inline]
     fn idle(&mut self, clocks: u32) {
-        self.pass(clocks as u64);
+        self.cpu(clocks as u64);
     }
     #[inline]
     fn now(&self) -> u64 {

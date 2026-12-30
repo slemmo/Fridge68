@@ -4,10 +4,11 @@
 //! (704 pixels) and a frame 370 lines, so the 60.15 Hz vertical blanking, the
 //! 22.25 kHz sound and the VIA's E clock (10 clocks) follow from the one count.
 
-use crate::iwm::Iwm;
 use crate::iwm::Drive;
+use crate::iwm::Iwm;
 use crate::keyboard::{Keyboard, Wire};
 use crate::machine::{Machine, Picture, BLACK_ON_WHITE};
+use crate::pace::{self, Pace};
 use crate::rtc::Rtc;
 use crate::scc::Scc;
 use crate::scsi::Scsi;
@@ -34,6 +35,7 @@ const EV_SCC: usize = 5;
 
 pub struct PlusBus {
     pub now: u64,
+    pace: Pace,
     next: u64,
     due: [u64; 6],
 
@@ -78,6 +80,7 @@ impl MacPlus {
         }
         let mut bus = PlusBus {
             now: 0,
+            pace: Pace::default(),
             next: 0,
             due: [u64::MAX; 6],
             ram: vec![0; ram_size],
@@ -169,6 +172,9 @@ impl Machine for MacPlus {
     }
     fn instructions(&self) -> u64 {
         self.cpu.instructions
+    }
+    fn set_pace(&mut self, step: u32) {
+        self.bus.pace.set(step);
     }
     fn step(&mut self) {
         self.cpu.step(&mut self.bus);
@@ -269,6 +275,16 @@ impl PlusBus {
             self.events();
         }
     }
+    /// Time that the processor and memory take.
+    #[inline(always)]
+    fn cpu(&mut self, clocks: u64) {
+        let t = self.pace.time(self.now, clocks);
+        self.pass(t);
+    }
+    /// The original speed returns for some microseconds.
+    fn hold(&mut self, micros: u64) {
+        self.pace.hold(self.now + micros * CLOCK_HZ / 1_000_000);
+    }
     #[cold]
     #[inline(never)]
     fn events(&mut self) {
@@ -348,9 +364,16 @@ impl PlusBus {
     /// 8 clocks belongs to the CPU is an assumption.
     #[inline(always)]
     fn ram_wait(&self) -> u64 {
+        if self.pace.fast(self.now) {
+            return 0;
+        }
         let pos = self.now - self.line_start;
         let video = pos < ACTIVE && self.line < HEIGHT as u32 && pos & 4 != 0;
-        if video || pos >= LINE - 4 { 4 - (pos & 3) } else { 0 }
+        if video || pos >= LINE - 4 {
+            4 - (pos & 3)
+        } else {
+            0
+        }
     }
 
     // ---- inputs -----------------------------------------------------------------------
@@ -402,6 +425,7 @@ impl PlusBus {
     fn via_access(&mut self, addr: u32, write: Option<u8>) -> u8 {
         self.e_cycle();
         let reg = (addr >> 9) as u8 & 15;
+        self.hold(pace::after_via(reg, write.is_some()));
         let tick = self.now / E;
         let mut result = 0xff;
         if let Some(v) = write {
@@ -437,6 +461,7 @@ impl PlusBus {
         result
     }
     fn iwm_access(&mut self, addr: u32, write: Option<u8>) -> u8 {
+        self.hold(pace::AFTER_FLOPPY);
         self.pass(4);
         let (reg, sel) = ((addr >> 9) as u8 & 15, self.sel());
         match write {
@@ -448,6 +473,7 @@ impl PlusBus {
         }
     }
     fn scc_access(&mut self, addr: u32, write: Option<u8>) -> u8 {
+        self.hold(pace::AFTER_CHIP);
         self.pass(4);
         let (ch, data) = ((addr >> 1 & 1) as usize, addr & 4 != 0);
         let v = match write {
@@ -462,6 +488,7 @@ impl PlusBus {
         v
     }
     fn scsi_access(&mut self, addr: u32, write: Option<u8>) -> u8 {
+        self.hold(pace::AFTER_CHIP);
         self.pass(4);
         let (reg, dack) = ((addr >> 4) as u8 & 7, addr & 0x200 != 0);
         match write {
@@ -485,7 +512,11 @@ impl PlusBus {
         let n = self.ram.len();
         if n == 5 << 19 {
             // 2 MB in row 1, 512 KB repeated above it.
-            if a < 2 << 20 { a } else { 2 << 20 | a & 0x7_ffff }
+            if a < 2 << 20 {
+                a
+            } else {
+                2 << 20 | a & 0x7_ffff
+            }
         } else {
             a & (n - 1)
         }
@@ -539,11 +570,11 @@ impl Bus for PlusBus {
     fn read16(&mut self, addr: u32, _fc: u8) -> BusResult<u16> {
         if let Some(i) = self.ram_index(addr) {
             let w = self.ram_wait();
-            self.pass(4 + w);
+            self.cpu(4 + w);
             return Ok(u16::from_be_bytes([self.ram[i], self.ram[i + 1]]));
         }
         if let Some(i) = self.rom_index(addr) {
-            self.pass(4);
+            self.cpu(4);
             return Ok(u16::from_be_bytes([self.rom[i], self.rom[i + 1]]));
         }
         Ok(match addr >> 19 {
@@ -562,11 +593,11 @@ impl Bus for PlusBus {
     fn read8(&mut self, addr: u32, _fc: u8) -> BusResult<u8> {
         if let Some(i) = self.ram_index(addr) {
             let w = self.ram_wait();
-            self.pass(4 + w);
+            self.cpu(4 + w);
             return Ok(self.ram[i]);
         }
         if let Some(i) = self.rom_index(addr) {
-            self.pass(4);
+            self.cpu(4);
             return Ok(self.rom[i]);
         }
         Ok(self.device_read(addr))
@@ -575,7 +606,7 @@ impl Bus for PlusBus {
     fn write16(&mut self, addr: u32, _fc: u8, data: u16) -> BusResult<()> {
         if let Some(i) = self.ram_index(addr) {
             let w = self.ram_wait();
-            self.pass(4 + w);
+            self.cpu(4 + w);
             self.ram[i..i + 2].copy_from_slice(&data.to_be_bytes());
             return Ok(());
         }
@@ -593,7 +624,7 @@ impl Bus for PlusBus {
     fn write8(&mut self, addr: u32, _fc: u8, data: u8) -> BusResult<()> {
         if let Some(i) = self.ram_index(addr) {
             let w = self.ram_wait();
-            self.pass(4 + w);
+            self.cpu(4 + w);
             self.ram[i] = data;
             return Ok(());
         }
@@ -602,7 +633,7 @@ impl Bus for PlusBus {
     }
     #[inline]
     fn idle(&mut self, clocks: u32) {
-        self.pass(clocks as u64);
+        self.cpu(clocks as u64);
     }
     #[inline]
     fn ipl(&mut self) -> u8 {

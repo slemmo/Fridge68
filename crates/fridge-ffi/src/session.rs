@@ -3,7 +3,7 @@
 use fridge_core::disk::FileDisk;
 use fridge_core::floppy::Floppy;
 use fridge_core::machine::Picture;
-use fridge_core::{Machine, Model};
+use fridge_core::{pace, Machine, Model};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
@@ -14,6 +14,9 @@ use std::time::{Duration, Instant};
 /// Sound buffered before playback starts, and the most that is kept.
 const AUDIO_START: usize = 3 * 370;
 const AUDIO_LIMIT: usize = 8 * 370;
+/// How much of its time the host may spend on an accelerated Mac.
+const HOST_SHARE: f64 = 0.7;
+const MOST_ACCELERATION: f64 = 256.0;
 /// The largest picture of any Mac here.
 pub const MAX_WIDTH: usize = 640;
 pub const MAX_HEIGHT: usize = 480;
@@ -39,6 +42,8 @@ pub enum Speed {
     Exact,
     /// The whole machine as fast as the host can run it, without sound.
     Unlimited,
+    /// The processor as fast as the host can run it, everything else exact.
+    Accelerated,
 }
 
 pub enum Command {
@@ -83,6 +88,8 @@ pub struct Status {
     pub halted: u8,
     /// The Mac has switched itself off.
     pub powered_off: u8,
+    /// How many times as fast as the original the processor runs.
+    pub acceleration: f32,
 }
 
 #[derive(Default)]
@@ -154,6 +161,7 @@ impl Session {
             pram: config.pram,
             saved_pram,
             speed: Speed::Exact,
+            acceleration: 1.0,
             paused: false,
             quit: false,
         };
@@ -240,6 +248,8 @@ struct Worker {
     pram: Option<PathBuf>,
     saved_pram: [u8; 256],
     speed: Speed,
+    /// How many times as fast as the original the processor runs.
+    acceleration: f64,
     paused: bool,
     quit: bool,
 }
@@ -259,8 +269,12 @@ impl Worker {
                 deadline = Instant::now();
             } else {
                 match self.speed {
-                    Speed::Exact => {
+                    Speed::Exact | Speed::Accelerated => {
+                        let started = Instant::now();
                         self.mac.run_frame();
+                        if self.speed == Speed::Accelerated {
+                            self.adjust(started.elapsed().as_secs_f64() / tick.as_secs_f64());
+                        }
                         self.after_frame();
                         deadline += tick;
                         let now = Instant::now();
@@ -313,7 +327,10 @@ impl Worker {
                 Command::Reset => self.mac.reset(),
                 Command::Interrupt(down) => self.mac.interrupt(down),
                 Command::Pause(p) => self.paused = p,
-                Command::Speed(s) => self.speed = s,
+                Command::Speed(s) => {
+                    self.speed = s;
+                    self.accelerate(1.0);
+                }
                 Command::Insert { drive, path, read_only } if drive < 2 => {
                     self.queue[drive].push_back((path, read_only))
                 }
@@ -336,9 +353,19 @@ impl Worker {
         }
     }
 
+    /// Follow what the host can do. `used` is the share of its time that the
+    /// last frame took.
+    fn adjust(&mut self, used: f64) {
+        self.accelerate(self.acceleration * (HOST_SHARE / used.max(0.001)).clamp(0.5, 1.1));
+    }
+    fn accelerate(&mut self, times: f64) {
+        self.acceleration = times.clamp(1.0, MOST_ACCELERATION);
+        self.mac.set_pace((pace::EXACT as f64 / self.acceleration) as u32);
+    }
+
     fn after_frame(&mut self) {
         let sound = std::mem::take(self.mac.audio());
-        if self.speed == Speed::Exact {
+        if self.speed != Speed::Unlimited {
             let mut a = lock(&self.shared.audio);
             a.ring.extend(sound);
             if a.ring.len() > AUDIO_LIMIT {
@@ -436,6 +463,7 @@ impl Worker {
         s.paused = self.paused as u8;
         s.halted = self.mac.halted() as u8;
         s.powered_off = self.mac.powered_off() as u8;
+        s.acceleration = self.acceleration as f32;
     }
     fn say(&self, m: String) {
         lock(&self.shared.messages).push_back(m);
@@ -554,6 +582,18 @@ mod tests {
         assert!(loud > 5000, "the startup beep");
         assert!(lock(&s.shared.audio).playing, "sound without gaps");
         assert_eq!((st.drives[0].present, st.drives[0].waiting), (1, 1));
+
+        s.send(Command::Speed(Speed::Accelerated));
+        wait(1000); // for the average to forget the exact speed
+        let gap = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < gap {
+            wait(10);
+            s.audio(&mut [0; 222]);
+        }
+        let st = s.status();
+        println!("{st:?}");
+        assert!((98.0..102.0).contains(&st.speed_percent) && st.acceleration > 1.5);
+        assert!(lock(&s.shared.audio).playing, "sound without gaps");
 
         s.send(Command::Speed(Speed::Unlimited));
         wait(4000);

@@ -15,6 +15,7 @@ The size of the ROM decides which Mac this is: 128 KB is a Plus,
 
   --ram MB            1, 2, 2.5 or 4 (default 4); up to 128 in the SE/30 and
                       IIci, 8 to 136 in the Quadra 800
+  --accelerate N      processor N times as fast; everything else as usual
   --floppy FILE       disk in the internal drive (repeat for the external one)
   --hd ID=FILE        SCSI hard disk image, opened read-only unless --write
   --write             let the Mac change the disk image files
@@ -49,6 +50,7 @@ fn main() {
     let (mut floppies, mut disks, mut actions) = (vec![], vec![], vec![]);
     let (mut write, mut state, mut trace, mut wav) = (false, false, 0usize, None);
     let mut peeks = vec![];
+    let mut accelerate = 1.0f64;
     let mut traps = f64::INFINITY;
     let mut out = PathBuf::from(".");
     while let Some(a) = args.next() {
@@ -63,6 +65,7 @@ fn main() {
                 let id = id.parse::<usize>().ok().filter(|&i| i < 7).unwrap_or_else(|| fail("SCSI IDs are 0 to 6"));
                 disks.push((id, f.to_string()));
             }
+            "--accelerate" => accelerate = val().parse().unwrap_or_else(|_| fail("bad --accelerate")),
             "--write" => write = true,
             "--seconds" => seconds = val().parse().unwrap_or_else(|_| fail("bad --seconds")),
             "--out" => out = val().into(),
@@ -89,6 +92,7 @@ fn main() {
     let (model, _) = Model::of_rom(&rom).unwrap_or_else(|e| fail(e));
     let mut mac = model.build(rom, ram).unwrap_or_else(|e| fail(e));
     let mac = &mut *mac;
+    mac.set_pace((fridge_core::pace::EXACT as f64 / accelerate) as u32);
     let clock_hz = mac.clock_hz();
     for (i, f) in floppies.iter().take(2).enumerate() {
         mac.drives()[i].connected = true;
@@ -189,7 +193,8 @@ fn perform(mac: &mut dyn Machine, act: &str, out: &Path, write: bool) {
     let (name, arg) = act.split_once('=').unwrap_or((act, ""));
     let code = || {
         let a = arg.trim_start_matches("0x");
-        u8::from_str_radix(a, if a.len() < arg.len() { 16 } else { 10 }).unwrap_or_else(|_| fail(format!("bad key {arg}")))
+        u8::from_str_radix(a, if a.len() < arg.len() { 16 } else { 10 })
+            .unwrap_or_else(|_| fail(format!("bad key {arg}")))
     };
     let wait = |mac: &mut dyn Machine, frames| (0..frames).for_each(|_| mac.run_frame());
     match name {

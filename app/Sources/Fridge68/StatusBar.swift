@@ -31,7 +31,11 @@ struct StatusBar: View {
         return capture.on ? "Control-Option releases the mouse" : "Click the screen to use the mouse. F12 opens settings"
     }
     private var speed: String {
-        emulator.paused ? "Paused" : "\(Int(emulator.status.speed_percent.rounded()))%"
+        if emulator.paused { return "Paused" }
+        let status = emulator.status
+        let percent = "\(Int(status.speed_percent.rounded()))%"
+        guard status.acceleration > 1 else { return percent }
+        return "\(percent), processor ×\(String(format: "%.1f", status.acceleration))"
     }
     private func drive(_ i: Int, _ motor: Bool, _ track: Int, _ waiting: Bool) -> some View {
         Menu {

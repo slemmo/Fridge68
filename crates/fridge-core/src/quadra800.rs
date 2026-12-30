@@ -9,6 +9,7 @@ use crate::easc::Easc;
 use crate::io::{self, Io};
 use crate::iwm::Drive;
 use crate::machine::{Machine, Picture};
+use crate::pace::{self, Pace};
 use crate::rtc::Rtc;
 use crate::scsi::Scsi;
 use crate::scsi96::Scsi96;
@@ -93,6 +94,7 @@ impl Sonic {
 
 pub struct QuadraBus {
     pub now: u64,
+    pace: Pace,
     next: u64,
     due: [u64; 4],
 
@@ -181,6 +183,7 @@ impl MacQuadra800 {
         io.easc = Some(Easc::new(0xbb));
         let mut bus = QuadraBus {
             now: 0,
+            pace: Pace::default(),
             next: 0,
             due: [u64::MAX; 4],
             ram: vec![0; ram_size],
@@ -225,6 +228,9 @@ impl Machine for MacQuadra800 {
     }
     fn instructions(&self) -> u64 {
         self.cpu.instructions
+    }
+    fn set_pace(&mut self, step: u32) {
+        self.bus.pace.set(step);
     }
     fn step(&mut self) {
         self.cpu.step(&mut self.bus);
@@ -338,6 +344,16 @@ impl QuadraBus {
             self.events();
         }
     }
+    /// Time that the processor and memory take.
+    #[inline(always)]
+    fn cpu(&mut self, clocks: u64) {
+        let t = self.pace.time(self.now, clocks);
+        self.pass(t);
+    }
+    /// The original speed returns for some microseconds.
+    fn hold(&mut self, micros: u64) {
+        self.pace.hold(self.now + micros * CLOCK_HZ / 1_000_000);
+    }
     #[cold]
     #[inline(never)]
     fn events(&mut self) {
@@ -447,6 +463,11 @@ impl QuadraBus {
         let byte = write.map(|v| (v >> (8 * (size - 1))) as u8);
         let lanes = 0x0101_0101 >> (8 * (4 - size));
         let reg = (a >> 9) as u8 & 15;
+        self.hold(match a >> 13 {
+            0 | 1 => pace::after_via(reg, write.is_some()),
+            15 => pace::AFTER_FLOPPY,
+            _ => pace::AFTER_CHIP,
+        });
         if window < 2 {
             return Ok(self.via_access(window == 1, reg, byte) as u32 * lanes);
         }
@@ -621,11 +642,11 @@ impl Bus32 for QuadraBus {
         if rom || self.overlay && addr < 0x4000_0000 {
             // The first access to the ROM's own place ends the overlay.
             self.overlay &= !rom;
-            self.pass(ROM_READ);
+            self.cpu(ROM_READ);
             return Ok(get(&self.rom, addr as usize & (ROM_SIZE - 1), size));
         }
         if let Some(i) = self.ram_index(addr) {
-            self.pass(RAM_READ);
+            self.cpu(RAM_READ);
             return Ok(get(&self.ram, i, size));
         }
         self.slow(addr, size, None)
@@ -634,7 +655,7 @@ impl Bus32 for QuadraBus {
     fn write(&mut self, addr: u32, size: u32, _fc: u8, data: u32) -> Result<(), BusError> {
         if !self.overlay {
             if let Some(i) = self.ram_index(addr) {
-                self.pass(RAM_WRITE);
+                self.cpu(RAM_WRITE);
                 put(&mut self.ram, i, size, data);
                 return Ok(());
             }
@@ -674,11 +695,11 @@ impl Bus32 for QuadraBus {
             }
             _ => 4 * if write { VRAM_WRITE } else { VRAM_READ },
         };
-        self.pass(clocks);
+        self.cpu(clocks);
     }
     #[inline]
     fn idle(&mut self, clocks: u32) {
-        self.pass(clocks as u64);
+        self.cpu(clocks as u64);
     }
     #[inline]
     fn now(&self) -> u64 {

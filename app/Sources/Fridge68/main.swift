@@ -150,8 +150,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     @objc func resetMac(_ sender: Any?) { if confirm("Reset the Mac?", button: "Reset") { emulator.reset() } }
     @objc func pauseMac(_ sender: Any?) { emulator.togglePause() }
     @objc func interruptMac(_ sender: Any?) { emulator.interrupt() }
-    @objc func toggleSpeed(_ sender: Any?) {
-        emulator.configuration.speed = emulator.configuration.speed == .exact ? .unlimited : .exact
+    @objc func setSpeed(_ sender: NSMenuItem) {
+        if let speed = MachineSpeed(rawValue: sender.tag) { emulator.configuration.speed = speed }
     }
     @objc func insertDisk(_ sender: NSMenuItem) {
         screen.release()
@@ -171,8 +171,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         case #selector(pauseMac):
             item.title = emulator.paused ? "Resume" : "Pause"
             return on
-        case #selector(toggleSpeed):
-            item.state = emulator.configuration.speed == .unlimited ? .on : .off
+        case #selector(setSpeed):
+            item.state = emulator.configuration.speed.rawValue == item.tag ? .on : .off
             return true
         case #selector(insertDisk): return on && item.tag < (emulator.running?.floppyDrives ?? 0)
         case #selector(ejectDisk): return on && emulator.disks[item.tag] != nil
@@ -216,7 +216,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         ])
         _ = menu("Machine", [
             own("Pause", #selector(pauseMac), "p"),
-            own("Unlimited Speed", #selector(toggleSpeed), "u"),
+            .separator(),
+            own("Exact Speed", #selector(setSpeed), "e", tag: MachineSpeed.exact.rawValue),
+            own("Accelerated Processor", #selector(setSpeed), "t", tag: MachineSpeed.accelerated.rawValue),
+            own("Unlimited Speed", #selector(setSpeed), "u", tag: MachineSpeed.unlimited.rawValue),
             .separator(),
             own("Reset…", #selector(resetMac), "r"),
             own("Programmer's Interrupt", #selector(interruptMac)),

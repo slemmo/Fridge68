@@ -69,6 +69,8 @@ pub trait Machine: Send {
     /// Clocks from one picture to the next.
     fn frame_clocks(&self) -> u64;
     fn instructions(&self) -> u64;
+    /// Accelerate the processor: see `pace`.
+    fn set_pace(&mut self, step: u32);
     /// Run one processor instruction.
     fn step(&mut self);
     /// Run until the next vertical blanking.

@@ -15,6 +15,7 @@ struct Floppy: Codable, Equatable {
 enum MachineSpeed: Int, Codable {
     case exact = 0
     case unlimited = 1
+    case accelerated = 2
 }
 
 enum Scaling: String, Codable, CaseIterable {

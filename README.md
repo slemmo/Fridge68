@@ -26,6 +26,9 @@ Mac Plus, SE/30 and IIci, and the Quadra 800 up to loading a system from disk.
   hard disk. No Mac OS that supports this model has been tried yet. Timing is an
   estimate.
 
+- **Speed**: exact, accelerated (only the processor runs faster, as far as the
+  host allows, while sound, video and the clock stay right) or unlimited.
+
 ## You need
 
 Rust, and the ROM of a Mac Plus (128 KB), SE/30 (256 KB), IIci (512 KB) or Quadra 800 (1 MB). ROMs and Apple software are not

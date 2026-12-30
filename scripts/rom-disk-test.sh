@@ -1,11 +1,11 @@
 #!/bin/sh
 # Read and write a floppy and a SCSI disk through a ROM's own drivers.
-# Usage: scripts/rom-disk-test.sh ROM   (bring your own ROM; never commit it)
+# Usage: scripts/rom-disk-test.sh ROM [ACCELERATE [DRIVES]]   (bring your own ROM; never commit it)
 # Needs m68k-linux-gnu binutils and python3.
 set -e
 cd "$(dirname "$0")/.."
 rom=$1
-[ -f "$rom" ] || { echo "usage: $0 ROM" >&2; exit 2; }
+[ -f "$rom" ] || { echo "usage: $0 ROM [ACCELERATE [DRIVES]]" >&2; exit 2; }
 cargo build --release -q -p fridge-cli
 t=$(mktemp -d)
 trap 'rm -r "$t"' EXIT
@@ -16,10 +16,12 @@ case $(wc -c <"$rom") in
     *) ram=8 kinds="floppy hd-floppy scsi" ;;
 esac
 for kind in $kinds; do
+    case " ${3:-$kinds} " in *" $kind "*) ;; *) continue ;; esac
     sum=$(sh tools/bootdisk/make.sh $kind "$t/a.img" | sed 's/.* //')
     cp "$t/a.img" "$t/b.img"
+    seconds=60; [ $kind = hd-floppy ] && seconds=100
     [ $kind = scsi ] && disk="--hd 0=$t/b.img" || disk="--floppy $t/b.img"
-    out=$(target/release/fridge68 --rom "$rom" --ram $ram --write $disk --seconds 120 --peek c0000,18 | grep '^0c0000')
+    out=$(target/release/fridge68 --rom "$rom" --ram $ram --accelerate ${2:-1} --write $disk --seconds $seconds --peek c0000,18 | grep '^0c0000')
     python3 - $kind "$sum" "$t/a.img" "$t/b.img" "$out" <<'P'
 import re, sys
 kind, sum_, a, b, out = sys.argv[1:]
