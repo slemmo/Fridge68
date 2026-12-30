@@ -162,7 +162,8 @@ mod platform {
     }
     pub fn open_rsrc(path: &Path, write: bool) -> io::Result<(File, u64)> {
         let p = path.join("..namedfork/rsrc");
-        Ok((File::options().read(true).write(write).open(p)?, 0))
+        // A file without this fork only gets one if asked to create it.
+        Ok((File::options().read(true).write(write).create(write).truncate(false).open(p)?, 0))
     }
     pub fn finish_rsrc(_: &Path, _: u64) -> io::Result<()> {
         Ok(())
