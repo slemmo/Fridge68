@@ -1,16 +1,13 @@
 //! Macintosh SE/30.
 //!
 //! Time is in clocks of the 15.6672 MHz processor: 704 to a scan line, 370
-//! lines to a frame. Chips shared with the Plus keep its 7.8336 MHz time base.
+//! lines to a frame.
 
-use crate::adb::{Adb, Shift};
-use crate::asc::Asc;
+use crate::io::{self, Io};
 use crate::iwm::Drive;
 use crate::machine::{Machine, Picture, BLACK_ON_WHITE};
 use crate::rtc::Rtc;
-use crate::scc::Scc;
 use crate::scsi::Scsi;
-use crate::swim::Swim;
 use crate::via::{self, Effect, Via};
 use fridge_cpu::{Bus32, BusError, M68030};
 
@@ -20,8 +17,8 @@ pub const LINES: u32 = 370;
 pub const WIDTH: usize = 512;
 pub const HEIGHT: usize = 342;
 const E: u64 = 20;
-/// Processor clocks per tick of the shared chips.
-const HALF: u64 = 2;
+/// Processor clocks per clock of the shared chips.
+const HALF: u64 = CLOCK_HZ / io::HZ;
 /// Three clocks for an asynchronous bus cycle and one wait state.
 const MEMORY: u64 = 4;
 /// The GLUE keeps SCC accesses 2.2 microseconds apart.
@@ -30,11 +27,8 @@ const SCC_RECOVERY: u64 = 35;
 const BUS_TIMEOUT: u64 = 256;
 
 const EV_LINE: usize = 0;
-const EV_VIA1: usize = 1;
-const EV_VIA2: usize = 2;
-const EV_ADB: usize = 3;
-const EV_SECOND: usize = 4;
-const EV_SCC: usize = 5;
+const EV_VIA2: usize = 1;
+const EV_IO: usize = 2;
 
 /// Our own declaration ROM, built from tools/se30video.
 const VIDEO_ROM: &[u8; 0x2000] = include_bytes!("se30video.rom");
@@ -42,7 +36,7 @@ const VIDEO_ROM: &[u8; 0x2000] = include_bytes!("se30video.rom");
 pub struct Se30Bus {
     pub now: u64,
     next: u64,
-    due: [u64; 6],
+    due: [u64; 3],
 
     /// Bank A, then bank B.
     ram: Vec<u8>,
@@ -58,22 +52,11 @@ pub struct Se30Bus {
     pub screen: Vec<u8>,
     building: Vec<u8>,
     pub frames: u64,
-    /// One signed sample per scan line since last taken.
-    pub audio: Vec<i16>,
     video_irq: bool,
-    /// Lines from the SCSI chip, to see them change.
-    scsi_irq: bool,
-    scsi_drq: bool,
     scc_ready: u64,
 
-    pub via1: Via,
+    pub io: Io,
     pub via2: Via,
-    pub adb: Adb,
-    pub scc: Scc,
-    pub swim: Swim,
-    pub scsi: Scsi,
-    pub asc: Asc,
-    pub rtc: Rtc,
     pub interrupt_switch: bool,
     /// The Mac has switched itself off.
     pub powered_off: bool,
@@ -107,7 +90,7 @@ impl MacSe30 {
         let mut bus = Se30Bus {
             now: 0,
             next: 0,
-            due: [u64::MAX; 6],
+            due: [u64::MAX; 3],
             ram: vec![0; ram_size],
             bank_a: a << 20,
             flat: 0,
@@ -118,24 +101,14 @@ impl MacSe30 {
             screen: vec![0; WIDTH / 8 * HEIGHT],
             building: vec![0; WIDTH / 8 * HEIGHT],
             frames: 0,
-            audio: vec![],
             video_irq: false,
-            scsi_irq: false,
-            scsi_drq: false,
             scc_ready: 0,
-            via1: Via::new(),
+            io: Io::new(false),
             via2: Via::new(),
-            adb: Adb::default(),
-            scc: Scc::default(),
-            swim: Swim::new(),
-            scsi: Scsi::default(),
-            asc: Asc::default(),
-            rtc: Rtc::default(),
             interrupt_switch: false,
             powered_off: false,
         };
         bus.due[EV_LINE] = LINE;
-        bus.due[EV_SECOND] = CLOCK_HZ;
         bus.map_memory();
         bus.reschedule();
         let mut m = Self { cpu: M68030::new(), bus };
@@ -188,33 +161,33 @@ impl Machine for MacSe30 {
         }
     }
     fn audio(&mut self) -> &mut Vec<i16> {
-        &mut self.bus.audio
+        &mut self.bus.io.audio
     }
 
     fn key(&mut self, code: u8, down: bool) {
-        self.bus.adb.key(code, down);
+        self.bus.io.adb.key(code, down);
     }
     fn move_mouse(&mut self, dx: i32, dy: i32) {
-        self.bus.adb.move_mouse(dx, dy);
+        self.bus.io.adb.move_mouse(dx, dy);
     }
     fn mouse_pending(&self) -> bool {
-        self.bus.adb.busy()
+        self.bus.io.adb.busy()
     }
     fn set_button(&mut self, down: bool) {
-        self.bus.adb.set_button(down);
+        self.bus.io.adb.set_button(down);
     }
     fn release_input(&mut self) {
-        self.bus.adb.release_all();
+        self.bus.io.adb.release_all();
     }
 
     fn drives(&mut self) -> &mut [Drive; 2] {
-        &mut self.bus.swim.iwm.drives
+        &mut self.bus.io.swim.iwm.drives
     }
     fn scsi(&mut self) -> &mut Scsi {
-        &mut self.bus.scsi
+        &mut self.bus.io.scsi
     }
     fn rtc(&mut self) -> &mut Rtc {
-        &mut self.bus.rtc
+        &mut self.bus.io.rtc
     }
 
     fn ram(&self) -> &[u8] {
@@ -253,6 +226,7 @@ impl Se30Bus {
     // ---- time ------------------------------------------------------------------
 
     fn reschedule(&mut self) {
+        self.due[EV_IO] = self.io.next().saturating_mul(HALF);
         self.next = *self.due.iter().min().unwrap();
     }
     #[inline(always)]
@@ -269,43 +243,20 @@ impl Se30Bus {
             let (i, &at) = self.due.iter().enumerate().min_by_key(|(_, &t)| t).unwrap();
             match i {
                 EV_LINE => self.end_of_line(at),
-                EV_VIA1 => {
-                    self.via1.advance(at / E);
-                    self.vias_changed();
-                }
                 EV_VIA2 => {
                     // VIA2's timer 1 makes the 60.15 Hz tick on its PB7, which
                     // is wired to VIA1.
                     let was = self.tick_line();
                     self.via2.advance(at / E);
                     let is = self.tick_line();
-                    if was != is && is == self.via1.ca1_rising() {
-                        self.via1.raise(via::IRQ_CA1);
+                    if was != is && is == self.io.via1.ca1_rising() {
+                        self.io.via1.raise(via::IRQ_CA1);
                     }
-                    self.vias_changed();
-                }
-                EV_ADB => {
-                    let out = (self.via1.shift_mode() == 7).then_some(self.via1.sr);
-                    match self.adb.event(at / HALF, out) {
-                        Shift::Nothing => {}
-                        Shift::Out => self.via1.raise(via::IRQ_SR),
-                        Shift::In(b) => {
-                            if out.is_none() {
-                                self.via1.sr = b;
-                            }
-                            self.via1.raise(via::IRQ_SR);
-                        }
-                    }
-                    self.due[EV_ADB] = self.adb.deadline.saturating_mul(HALF);
-                }
-                EV_SECOND => {
-                    self.rtc.seconds = self.rtc.seconds.wrapping_add(1);
-                    self.via1.raise(via::IRQ_CA2);
-                    self.due[EV_SECOND] = at + CLOCK_HZ;
+                    self.via2_changed();
                 }
                 _ => {
-                    self.scc.event(at / HALF);
-                    self.due[EV_SCC] = self.scc.next_event().saturating_mul(HALF);
+                    self.io.run(at / HALF);
+                    self.io_changed();
                 }
             }
             self.reschedule();
@@ -314,9 +265,13 @@ impl Se30Bus {
     fn tick_line(&self) -> bool {
         self.via2.port_b(0xff) & 0x80 != 0
     }
-    fn vias_changed(&mut self) {
-        self.due[EV_VIA1] = self.via1.next_tick().saturating_mul(E);
+    fn via2_changed(&mut self) {
         self.due[EV_VIA2] = self.via2.next_tick().saturating_mul(E);
+        self.reschedule();
+    }
+    /// After anything that touched the shared chips.
+    fn io_changed(&mut self) {
+        self.via2.raise(self.io.take_edges());
         self.reschedule();
     }
 
@@ -324,22 +279,16 @@ impl Se30Bus {
         let line = self.line as usize;
         if line < HEIGHT {
             // Taken to be as on the compact Macs: 1 selects the main screen.
-            let main = self.via1.port_a(0xff) & 0x40 != 0;
+            let main = self.io.via1.port_a(0xff) & 0x40 != 0;
             let from = if main { 0x8040 } else { 0x40 } + line * 64;
             self.building[line * 64..][..64].copy_from_slice(&self.vram[from..][..64]);
         }
-        let s = self.asc.sample();
-        self.audio.push(s);
-        if self.audio.len() > 1 << 20 {
-            self.audio.clear(); // 47 seconds unread: nobody is listening
-        }
-        self.asc_changed();
         self.due[EV_LINE] = at + LINE;
         self.line += 1;
         if self.line == HEIGHT as u32 {
             std::mem::swap(&mut self.screen, &mut self.building);
             self.frames += 1;
-            if self.via1.port_b(0xff) & 0x40 == 0 && !self.video_irq {
+            if self.io.via1.port_b(0xff) & 0x40 == 0 && !self.video_irq {
                 self.video_irq = true;
                 self.via2.raise(via::IRQ_CA1);
             }
@@ -350,23 +299,6 @@ impl Se30Bus {
 
     // ---- devices ----------------------------------------------------------------------
 
-    fn asc_changed(&mut self) {
-        if self.asc.take_irq() {
-            self.via2.raise(via::IRQ_CB1);
-        }
-    }
-    fn scsi_changed(&mut self) {
-        let irq = self.scsi.irq();
-        if irq && !std::mem::replace(&mut self.scsi_irq, irq) {
-            self.via2.raise(via::IRQ_CB2);
-        }
-        self.scsi_irq = irq;
-        let drq = self.scsi.drq();
-        if drq && !std::mem::replace(&mut self.scsi_drq, drq) {
-            self.via2.raise(via::IRQ_CA2);
-        }
-        self.scsi_drq = drq;
-    }
     /// The GLUE runs VIA accesses in step with the E clock.
     fn e_cycle(&mut self) {
         let p = self.now % E;
@@ -374,34 +306,14 @@ impl Se30Bus {
     }
     fn via1_access(&mut self, reg: u8, write: Option<u8>) -> u8 {
         self.e_cycle();
-        let tick = self.now / E;
-        let mut result = 0;
-        match write {
-            Some(v) => {
-                if matches!(reg, 1 | 3 | 15) {
-                    let sel = self.sel();
-                    self.swim.before_select_change(sel, self.now / HALF);
-                }
-                match self.via1.write(reg, tick, v) {
-                    Effect::PortA => self.overlay = self.via1.port_a(0xff) & 0x10 != 0,
-                    Effect::PortB => {
-                        let b = self.via1.port_b(0xff);
-                        self.rtc.lines(b & 1 != 0, b & 2 != 0, b & 4 != 0);
-                        self.adb.set_state(b >> 4 & 3, self.now / HALF);
-                        self.due[EV_ADB] = self.adb.deadline.saturating_mul(HALF);
-                        if b & 0x40 != 0 {
-                            self.video_irq = false;
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            None => {
-                let pins_b = self.rtc.data_out as u8 | (self.adb.int_high as u8) << 3 | 0xf6;
-                result = self.via1.read(reg, tick, 0xff, pins_b);
+        let result = self.io.via1(reg, self.now / HALF, 0xff, write);
+        if write.is_some() {
+            self.overlay = self.io.via1.port_a(0xff) & 0x10 != 0;
+            if self.io.via1.port_b(0xff) & 0x40 != 0 {
+                self.video_irq = false;
             }
         }
-        self.vias_changed();
+        self.io_changed();
         self.pass(1);
         result
     }
@@ -421,29 +333,18 @@ impl Se30Bus {
                 result = self.via2.read(reg, tick, 0xc0 | slots, 0xb7);
             }
         }
-        self.vias_changed();
+        self.via2_changed();
         self.pass(1);
         result
-    }
-    fn sel(&self) -> bool {
-        self.via1.port_a(0xff) & 0x20 != 0
     }
     /// A byte across one of the two windows that move SCSI data.
     fn scsi_data(&mut self, wait: bool, write: Option<u8>) -> Result<u8, BusError> {
         self.pass(MEMORY);
-        if wait && !self.scsi.ready() {
+        if wait && !self.io.scsi.ready() {
             self.pass(BUS_TIMEOUT);
             return Err(BusError);
         }
-        let v = match write {
-            Some(v) => {
-                self.scsi.write(0, true, v);
-                0
-            }
-            None => self.scsi.read(0, true),
-        };
-        self.scsi_changed();
-        Ok(v)
+        Ok(self.io.scsi(0, true, write))
     }
 
     #[cold]
@@ -458,66 +359,34 @@ impl Se30Bus {
             return self.unanswered();
         }
         let a = addr & 0x1_ffff;
-        Ok(match a >> 13 {
-            0 => self.via1_access((a >> 9) as u8 & 15, write),
-            1 => self.via2_access((a >> 9) as u8 & 15, write),
+        let reg = (a >> 9) as u8 & 15;
+        let v = match a >> 13 {
+            0 => return Ok(self.via1_access(reg, write)),
+            1 => return Ok(self.via2_access(reg, write)),
             2 => {
                 let wait = self.scc_ready.saturating_sub(self.now);
                 self.pass(wait + MEMORY);
                 self.scc_ready = self.now + SCC_RECOVERY;
-                let (ch, data) = ((a >> 1 & 1) as usize, a & 4 != 0);
-                let now = self.now / HALF;
-                let v = match write {
-                    Some(v) => {
-                        self.scc.write(ch, data, v, now);
-                        0
-                    }
-                    None => self.scc.read(ch, data),
-                };
-                self.due[EV_SCC] = self.scc.next_event().saturating_mul(HALF);
-                self.reschedule();
-                v
+                self.io.scc(a, self.now / HALF, write)
             }
             3 => self.scsi_data(true, write)?,
             8 => {
                 self.pass(MEMORY);
-                let reg = (a >> 4) as u8 & 7;
-                let v = match write {
-                    Some(v) => {
-                        self.scsi.write(reg, false, v);
-                        0
-                    }
-                    None => self.scsi.read(reg, false),
-                };
-                self.scsi_changed();
-                v
+                self.io.scsi((a >> 4) as u8 & 7, false, write)
             }
             9 => self.scsi_data(false, write)?,
-            10 => match write {
-                Some(v) => {
-                    self.pass(MEMORY);
-                    self.asc.write(a, v);
-                    self.asc_changed();
-                    0
-                }
-                None => {
-                    self.pass(MEMORY + 1);
-                    self.asc.read(a)
-                }
-            },
+            10 => {
+                self.pass(MEMORY + write.is_none() as u64);
+                self.io.asc(a, write)
+            }
             11 => {
                 self.pass(MEMORY);
-                let (reg, sel, now) = ((a >> 9) as u8 & 15, self.sel(), self.now / HALF);
-                match write {
-                    Some(v) => {
-                        self.swim.write(reg, sel, now, v);
-                        0
-                    }
-                    None => self.swim.read(reg, sel, now),
-                }
+                self.io.swim(reg, self.now / HALF, write)
             }
             _ => return self.unanswered(),
-        })
+        };
+        self.io_changed();
+        Ok(v)
     }
 
     // ---- memory -----------------------------------------------------------------------
@@ -660,12 +529,12 @@ impl Bus32 for Se30Bus {
     fn ipl(&mut self) -> u8 {
         if self.interrupt_switch {
             7
-        } else if self.scc.irq() {
+        } else if self.io.scc.irq() {
             4
         } else if self.via2.irq() {
             2
         } else {
-            self.via1.irq() as u8
+            self.io.via1.irq() as u8
         }
     }
     fn interrupt_ack(&mut self, level: u8) -> u8 {
@@ -676,16 +545,11 @@ impl Bus32 for Se30Bus {
         24 + level
     }
     fn reset_devices(&mut self) {
-        self.via1.reset();
+        self.io.reset(self.now / HALF);
         self.via2.reset();
-        self.scc.reset();
-        self.swim.reset();
-        self.scsi.reset();
-        self.asc.reset();
         self.overlay = true;
         self.video_irq = false;
-        self.adb.set_state(3, self.now / HALF);
         self.map_memory();
-        self.vias_changed();
+        self.via2_changed();
     }
 }

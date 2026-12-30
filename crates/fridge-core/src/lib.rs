@@ -5,6 +5,7 @@ pub mod asc;
 pub mod disk;
 pub mod floppy;
 pub mod gcr;
+pub mod io;
 pub mod iwm;
 pub mod keyboard;
 pub mod machine;
