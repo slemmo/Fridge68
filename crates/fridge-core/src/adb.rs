@@ -246,6 +246,26 @@ impl Adb {
             self.mouse.listen3(v);
         }
     }
+    /// A whole command at once, for a Mac that leaves the bus to a processor of
+    /// its own. Returns what the device answers.
+    pub fn transact(&mut self, c: u8, data: &[u8]) -> Vec<u8> {
+        self.run(c);
+        if let Some(v) = data.first_chunk() {
+            self.listen(*v);
+        }
+        std::mem::take(&mut self.reply)
+    }
+    /// Ask whichever device has something to say.
+    pub fn poll(&mut self) -> Option<(u8, Vec<u8>)> {
+        let device = match self.keys.is_empty() {
+            false => self.keyboard.address,
+            true if self.mouse_ready() => self.mouse.address,
+            true => return None,
+        };
+        let c = device << 4 | 12;
+        self.start_talk(c);
+        Some((c, std::mem::take(&mut self.reply)))
+    }
     fn flush(&mut self, keyboard: bool, mouse: bool) {
         if keyboard {
             // Keys still held down are reported again.

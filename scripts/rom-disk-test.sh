@@ -13,6 +13,7 @@ trap 'rm -r "$t"' EXIT
 case $(od -An -tx1 -N4 "$rom" | tr -d ' ') in
     4d1e* | 4d1f8172 | b2e362a8) ram=1 kinds="floppy scsi" ;;
     b306e171 | a49f9914) ram=1 kinds="floppy hd-floppy scsi" ;;
+    36b7fb6c) ram=5 kinds="floppy hd-floppy scsi" ;;
     *) ram=8 kinds="floppy hd-floppy scsi" ;;
 esac
 for kind in $kinds; do

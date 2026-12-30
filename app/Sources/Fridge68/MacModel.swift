@@ -8,6 +8,7 @@ enum MacModel: UInt32, Codable, CaseIterable, Identifiable {
     case seFDHD = 6
     case classic = 7
     case se30 = 2
+    case iisi = 8
     case iici = 3
     case quadra800 = 4
 
@@ -19,6 +20,7 @@ enum MacModel: UInt32, Codable, CaseIterable, Identifiable {
         case .seFDHD: "Macintosh SE FDHD"
         case .classic: "Macintosh Classic"
         case .se30: "Macintosh SE/30"
+        case .iisi: "Macintosh IIsi"
         case .iici: "Macintosh IIci"
         case .quadra800: "Quadra 800"
         }
@@ -27,13 +29,14 @@ enum MacModel: UInt32, Codable, CaseIterable, Identifiable {
         switch self {
         case .plus, .se, .seFDHD, .classic: "68000 at 7.83 MHz"
         case .se30: "68030 at 15.67 MHz, with 68882"
+        case .iisi: "68030 at 20 MHz, with 68882"
         case .iici: "68030 at 25 MHz, with 68882"
         case .quadra800: "68040 at 33 MHz"
         }
     }
     /// The size of its screen in pixels.
     var screen: (width: Int, height: Int) { colour ? (640, 480) : (512, 342) }
-    var colour: Bool { self == .iici || self == .quadra800 }
+    var colour: Bool { self == .iisi || self == .iici || self == .quadra800 }
     var display: String {
         colour
             ? "13-inch colour monitor, 640 by 480 pixels, up to 256 colours"
@@ -46,7 +49,7 @@ enum MacModel: UInt32, Codable, CaseIterable, Identifiable {
         switch self {
         case .plus: 128
         case .se, .seFDHD, .se30: 256
-        case .classic, .iici: 512
+        case .classic, .iisi, .iici: 512
         case .quadra800: 1024
         }
     }
@@ -59,6 +62,7 @@ enum MacModel: UInt32, Codable, CaseIterable, Identifiable {
     var usualRAM: Int {
         switch self {
         case .plus, .se, .seFDHD, .classic: 4096
+        case .iisi: 9216
         case .se30, .iici: 8192
         case .quadra800: 32768
         }

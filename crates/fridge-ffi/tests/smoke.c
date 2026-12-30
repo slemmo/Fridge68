@@ -34,7 +34,7 @@ int main(int argc, char **argv) {
     static uint8_t px[FRIDGE_MAX_WIDTH * FRIDGE_MAX_HEIGHT * 4];
     uint32_t w, h;
     uint64_t n = fridge_frame(s, 0, px, &w, &h);
-    int large = model == FridgeModelIIci || model == FridgeModelQuadra800;
+    int large = model == FridgeModelIIsi || model == FridgeModelIIci || model == FridgeModelQuadra800;
     assert(w == (large ? 640 : 512) && h == (large ? 480 : 342) && px[3] == 255);
     FridgeStatus st = fridge_status(s);
     printf("frame %llu, %.0f%%, %.1f MIPS, disk commands %llu\n", (unsigned long long)n, st.speed_percent, st.mips,

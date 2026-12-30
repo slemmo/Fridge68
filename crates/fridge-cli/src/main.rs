@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 const USAGE: &str = "\
 usage: fridge68 --rom FILE [options]
 
-The ROM decides which Mac this is: Plus, SE, SE FDHD, Classic, SE/30, IIci or
-Quadra 800.
+The ROM decides which Mac this is: Plus, SE, SE FDHD, Classic, SE/30, IIsi,
+IIci or Quadra 800.
 
   --ram MB            1, 2, 2.5 or 4 (default 4); up to 128 in the SE/30 and
                       IIci, 8 to 136 in the Quadra 800

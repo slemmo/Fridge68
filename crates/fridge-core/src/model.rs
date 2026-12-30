@@ -11,10 +11,11 @@ pub enum Model {
     Se = 5,
     SeFdhd = 6,
     Classic = 7,
+    Iisi = 8,
 }
 
 /// Checksum, model, description.
-const ROMS: [(u32, Model, &str); 9] = [
+const ROMS: [(u32, Model, &str); 10] = [
     (0x4d1e_eee1, Model::Plus, "Mac Plus ROM version 1"),
     (0x4d1e_eae1, Model::Plus, "Mac Plus ROM version 2"),
     (0x4d1f_8172, Model::Plus, "Mac Plus ROM version 3"),
@@ -23,12 +24,13 @@ const ROMS: [(u32, Model, &str); 9] = [
     (0xa49f_9914, Model::Classic, "Mac Classic ROM"),
     (0x9722_1136, Model::Se30, "SE/30 ROM (also used in the IIx and IIcx)"),
     (0x368c_adfe, Model::Iici, "Mac IIci ROM"),
+    (0x36b7_fb6c, Model::Iisi, "Mac IIsi ROM"),
     (0xf1ac_ad13, Model::Quadra800, "Quadra 800 ROM (also used in the Centris 610 and 650)"),
 ];
 
 impl Model {
-    pub const ALL: [Self; 7] =
-        [Self::Plus, Self::Se, Self::SeFdhd, Self::Classic, Self::Se30, Self::Iici, Self::Quadra800];
+    pub const ALL: [Self; 8] =
+        [Self::Plus, Self::Se, Self::SeFdhd, Self::Classic, Self::Se30, Self::Iisi, Self::Iici, Self::Quadra800];
     /// Which Mac a ROM is for, after checking its built-in checksum.
     pub fn of_rom(rom: &[u8]) -> Result<(Self, &'static str), String> {
         let stored = rom.first_chunk().map_or(0, |b| u32::from_be_bytes(*b));
@@ -47,7 +49,7 @@ impl Model {
         match self {
             Self::Plus => 0x2_0000,
             Self::Se | Self::SeFdhd | Self::Se30 => 0x4_0000,
-            Self::Classic | Self::Iici => 0x8_0000,
+            Self::Classic | Self::Iisi | Self::Iici => 0x8_0000,
             Self::Quadra800 => 0x10_0000,
         }
     }
@@ -59,6 +61,7 @@ impl Model {
             Self::Se30 => {
                 &[M, 2 * M, 4 * M, 5 * M, 8 * M, 16 * M, 17 * M, 20 * M, 32 * M, 64 * M, 68 * M, 80 * M, 128 * M]
             }
+            Self::Iisi => &[M, 2 * M, 3 * M, 5 * M, 9 * M, 17 * M, 65 * M],
             Self::Iici => &[
                 M,
                 2 * M,
@@ -83,7 +86,7 @@ impl Model {
             Self::Plus => Box::new(MacPlus::new(rom, ram_size)?),
             Self::Se | Self::SeFdhd | Self::Classic => Box::new(MacSe::new(self, rom, ram_size)?),
             Self::Se30 => Box::new(MacSe30::new(rom, ram_size)?),
-            Self::Iici => Box::new(MacIici::new(rom, ram_size)?),
+            Self::Iisi | Self::Iici => Box::new(MacIici::new(self, rom, ram_size)?),
             Self::Quadra800 => Box::new(MacQuadra800::new(rom, ram_size)?),
         })
     }

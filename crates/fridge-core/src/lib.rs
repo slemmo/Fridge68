@@ -5,6 +5,7 @@ pub mod asc;
 pub mod dafb;
 pub mod disk;
 pub mod easc;
+pub mod egret;
 pub mod floppy;
 pub mod gcr;
 pub mod iici;
