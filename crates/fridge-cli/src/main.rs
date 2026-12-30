@@ -23,7 +23,7 @@ The size of the ROM decides which Mac this is: 128 KB is a Plus,
   --seconds N         emulated time to run (default 30)
   --out DIR           where screenshots go (default .)
   --wav FILE          save the sound
-  --do T:ACTION       at T seconds: shot=NAME, move=DX,DY, click, down, up,
+  --do T:ACTION       at T seconds: shot=NAME, move=DX,DY, goto=X,Y, click, down, up,
                       key=CODE, keydown=CODE, keyup=CODE (Mac key codes),
                       floppy=FILE (insert into the internal drive)
   --state             print the machine state at the end
@@ -230,6 +230,26 @@ fn perform(mac: &mut dyn Machine, act: &str, out: &Path, write: bool) {
                 (x, y) = (x - sx, y - sy);
                 wait(mac, 1);
             }
+        }
+        "goto" => {
+            let (x, y) = arg.split_once(',').unwrap_or_else(|| fail("goto=X,Y"));
+            let n = |s: &str| s.parse::<i32>().unwrap_or_else(|_| fail(format!("bad number {s}")));
+            let goal = [n(x), n(y)];
+            for _ in 0..4000 {
+                // The Mac keeps the pointer's position at 0x830, vertical first.
+                let r = mac.ram();
+                let at = [0x832, 0x830].map(|a| i16::from_be_bytes([r[a], r[a + 1]]) as i32);
+                if at == goal {
+                    return;
+                }
+                let step = |i: usize| {
+                    let d: i32 = goal[i] - at[i];
+                    d.signum() * if d.abs() > 12 { 8 } else { 2 }
+                };
+                mac.move_mouse(step(0), step(1));
+                wait(mac, 2);
+            }
+            fail(format!("the pointer did not reach {arg}"));
         }
         "down" | "up" => mac.set_button(name == "down"),
         "click" => {

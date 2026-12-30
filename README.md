@@ -82,6 +82,7 @@ be installed in the Mac. It is an HFS disk made up from the folder:
     cargo test --release
     scripts/rom-disk-test.sh plus.rom
     scripts/system6-test.sh plus.rom floppy-folder out-folder
+    scripts/folder-test.sh rom system-6-hard-disk.img out-folder
     scripts/c-interface-test.sh plus.rom system-floppy.img hard-disk.img
 
-The last three need a ROM or Apple disks, so they do not run in CI.
+The last four need a ROM or Apple disks, so they do not run in CI.
