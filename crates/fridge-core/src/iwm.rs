@@ -17,6 +17,10 @@ const SPIN_UP: u64 = 400 * MS;
 pub struct Drive {
     pub disk: Option<Floppy>,
     pub connected: bool,
+    /// Reads and writes MFM disks as well.
+    pub superdrive: bool,
+    /// Switched to MFM: constant speed, and an index pulse for a tachometer.
+    mfm: bool,
     track: usize,
     /// Steps go towards track 0.
     outward: bool,
@@ -34,6 +38,12 @@ impl Drive {
     pub fn motor_on(&self) -> bool {
         self.motor
     }
+    /// The disk under the heads, when the drive is reading MFM at full speed.
+    pub(crate) fn mfm_media(&mut self, now: u64) -> Option<(usize, &mut Floppy)> {
+        let ready = self.mfm && self.motor && now >= self.step_done_at;
+        let t = self.track;
+        self.disk.as_mut().filter(|_| ready).map(|d| (t, d))
+    }
     fn spinning(&self) -> bool {
         self.motor && self.disk.is_some()
     }
@@ -50,6 +60,11 @@ impl Drive {
             0b0011 => self.disk.as_ref().is_some_and(|d| !d.write_protected),
             0b0100 => !self.motor,
             0b0101 => self.track != 0,
+            0b1010 => self.superdrive,
+            // Two pulses of 2 ms per revolution.
+            0b0111 if self.mfm => self.spinning() && now % (100 * MS) < 2 * MS,
+            // High-density disk in place, active low.
+            0b1111 => !(self.superdrive && self.disk.as_ref().is_some_and(|d| d.mfm_sectors() == 18)),
             0b0111 => {
                 // 60 pulses per revolution
                 let rev = crate::gcr::track_bits(self.track) as u64 * BIT_CLOCKS;
@@ -79,6 +94,8 @@ impl Drive {
                 }
             }
             0b1100 => self.motor = false,
+            0b0011 => self.mfm = self.superdrive,
+            0b1011 => self.mfm = false,
             0b1110 => {
                 if let Some(mut d) = self.disk.take() {
                     d.flush();
@@ -126,6 +143,29 @@ impl Iwm {
         self.mode = 0;
         self.write_until = None;
     }
+    // The SWIM's second register set drives the same lines.
+    pub(crate) fn phases(&self) -> u8 {
+        self.lines & 15
+    }
+    pub(crate) fn set_phases(&mut self, v: u8, sel: bool, now: u64) {
+        let was = self.lines;
+        self.lines = self.lines & !15 | v & 15;
+        if self.lines & !was & LSTRB != 0 && self.lines & ENABLE != 0 {
+            let (reg, d) = (self.reg(sel), self.selected());
+            self.drives[d].command(reg, now);
+        }
+    }
+    pub(crate) fn set_enable(&mut self, on: bool, second: bool, now: u64) {
+        self.lines = self.lines & 15 | if on { ENABLE } else { 0 } | if second { SELECT } else { 0 };
+        self.synced = now;
+    }
+    pub(crate) fn ism_sense(&self, sel: bool, now: u64) -> bool {
+        self.lines & ENABLE == 0 || self.drives[self.selected()].sense(self.reg(sel), now)
+    }
+    pub(crate) fn at_mode_register(&self) -> bool {
+        self.lines & (Q6 | Q7 | ENABLE) == Q6 | Q7
+    }
+
     fn selected(&self) -> usize {
         (self.lines & SELECT != 0) as usize
     }
