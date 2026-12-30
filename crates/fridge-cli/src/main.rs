@@ -25,6 +25,7 @@ The size of the ROM decides which Mac this is: 128 KB is a Plus, 256 KB an SE/30
   --state             print the machine state at the end
   --peek ADDR,LEN     dump memory at the end (hexadecimal)
   --trace N           print the last N instruction addresses at the end
+  --traps T           print every system call from T seconds on
 ";
 
 fn fail(m: impl std::fmt::Display) -> ! {
@@ -46,6 +47,7 @@ fn main() {
     let (mut floppies, mut disks, mut actions) = (vec![], vec![], vec![]);
     let (mut write, mut state, mut trace, mut wav) = (false, false, 0usize, None);
     let mut peeks = vec![];
+    let mut traps = f64::INFINITY;
     let mut out = PathBuf::from(".");
     while let Some(a) = args.next() {
         let mut val = || args.next().unwrap_or_else(|| fail(format!("{a} needs a value\n{USAGE}")));
@@ -75,6 +77,7 @@ fn main() {
                 peeks.push((n.next().unwrap_or(0), n.next().unwrap_or(16)));
             }
             "--trace" => trace = val().parse().unwrap_or_else(|_| fail("bad --trace")),
+            "--traps" => traps = val().parse().unwrap_or_else(|_| fail("bad --traps")),
             "--help" | "-h" => return print!("{USAGE}"),
             _ => fail(format!("unknown option {a}\n{USAGE}")),
         }
@@ -107,7 +110,15 @@ fn main() {
         while let Some((_, act)) = actions.next_if(|a| a.0 * clock_hz as f64 <= mac.now() as f64) {
             perform(mac, &act, &out, write);
         }
-        if trace > 0 {
+        if mac.now() as f64 >= traps * clock_hz as f64 {
+            let f = mac.frames();
+            while mac.frames() == f {
+                if let Some(op) = mac.opcode().filter(|op| op >> 12 == 10) {
+                    println!("{:.4} {:08x}: {op:04x}", mac.now() as f64 / clock_hz as f64, mac.pc());
+                }
+                mac.step();
+            }
+        } else if trace > 0 {
             let f = mac.frames();
             while mac.frames() == f {
                 if ring.len() == trace {

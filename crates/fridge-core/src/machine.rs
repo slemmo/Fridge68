@@ -67,5 +67,8 @@ pub trait Machine: Send {
     // For debugging.
     fn ram(&self) -> &[u8];
     fn pc(&self) -> u32;
+    /// The instruction word at the program counter, if it can be read without
+    /// side effects.
+    fn opcode(&self) -> Option<u16>;
     fn describe(&self) -> String;
 }

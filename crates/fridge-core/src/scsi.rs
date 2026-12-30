@@ -163,10 +163,13 @@ impl Scsi {
             2 => self.mr,
             3 => self.tcr,
             4 => {
+                // While receiving in DMA mode the chip takes each byte at once and
+                // answers the target itself, so its REQ is already gone.
+                let taken = self.phase == Phase::DataIn && self.dma_ready();
                 let busy = self.phase != Phase::Free || self.icr & ICR_BSY != 0;
                 self.icr & ICR_RST
                     | (busy as u8) << 6
-                    | (self.req as u8) << 5
+                    | ((self.req && !taken) as u8) << 5
                     | self.phase.lines() << 2
                     | (self.icr & ICR_SEL) >> 1
             }
