@@ -174,6 +174,7 @@ pub struct IiciBus {
     rbv: Rbv,
     vdac: Vdac,
     pub interrupt_switch: bool,
+    level: u8,
     pub powered_off: bool,
 }
 
@@ -219,6 +220,7 @@ impl MacIici {
             rbv: Rbv::default(),
             vdac: Vdac { colors: [[0; 3]; 256], index: 0, part: 0, next: [0; 3], mask: 0xff },
             interrupt_switch: false,
+            level: 0,
             powered_off: false,
         };
         bus.video_changed();
@@ -283,6 +285,7 @@ impl Machine for MacIici {
     }
     fn interrupt(&mut self, down: bool) {
         self.bus.interrupt_switch = down;
+        self.bus.reschedule();
     }
     fn halted(&self) -> bool {
         self.cpu.is_halted()
@@ -377,7 +380,20 @@ impl Machine for MacIici {
 impl IiciBus {
     // ---- time ------------------------------------------------------------------
 
+    /// Decided whenever a chip was touched or an event is over.
+    fn interrupt_level(&self) -> u8 {
+        if self.interrupt_switch {
+            7
+        } else if self.io.scc.irq() {
+            4
+        } else if self.rbv.irq(self.io.scsi_lines()) {
+            2
+        } else {
+            self.io.via1.irq() as u8
+        }
+    }
     fn reschedule(&mut self) {
+        self.level = self.interrupt_level();
         self.due[EV_IO] = cpu_time(self.io.next());
         self.next = self.due[EV_LINE].min(self.due[EV_IO]);
     }
@@ -644,19 +660,12 @@ impl Bus32 for IiciBus {
     }
     #[inline]
     fn ipl(&mut self) -> u8 {
-        if self.interrupt_switch {
-            7
-        } else if self.io.scc.irq() {
-            4
-        } else if self.rbv.irq(self.io.scsi_lines()) {
-            2
-        } else {
-            self.io.via1.irq() as u8
-        }
+        self.level
     }
     fn interrupt_ack(&mut self, level: u8) -> u8 {
         if level == 7 {
             self.interrupt_switch = false;
+            self.level = self.interrupt_level();
         }
         self.pass(4);
         24 + level

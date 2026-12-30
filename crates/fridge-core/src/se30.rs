@@ -60,6 +60,7 @@ pub struct Se30Bus {
     pub io: Io,
     pub via2: Via,
     pub interrupt_switch: bool,
+    level: u8,
     /// The Mac has switched itself off.
     pub powered_off: bool,
 }
@@ -109,6 +110,7 @@ impl MacSe30 {
             io: Io::new(false),
             via2: Via::new(),
             interrupt_switch: false,
+            level: 0,
             powered_off: false,
         };
         bus.due[EV_LINE] = LINE;
@@ -157,6 +159,7 @@ impl Machine for MacSe30 {
     }
     fn interrupt(&mut self, down: bool) {
         self.bus.interrupt_switch = down;
+        self.bus.reschedule();
     }
     fn halted(&self) -> bool {
         self.cpu.is_halted()
@@ -237,7 +240,20 @@ impl Machine for MacSe30 {
 impl Se30Bus {
     // ---- time ------------------------------------------------------------------
 
+    /// Decided whenever a chip was touched or an event is over.
+    fn interrupt_level(&self) -> u8 {
+        if self.interrupt_switch {
+            7
+        } else if self.io.scc.irq() {
+            4
+        } else if self.via2.irq() {
+            2
+        } else {
+            self.io.via1.irq() as u8
+        }
+    }
     fn reschedule(&mut self) {
+        self.level = self.interrupt_level();
         self.due[EV_IO] = self.io.next().saturating_mul(HALF);
         self.next = *self.due.iter().min().unwrap();
     }
@@ -558,19 +574,12 @@ impl Bus32 for Se30Bus {
     }
     #[inline]
     fn ipl(&mut self) -> u8 {
-        if self.interrupt_switch {
-            7
-        } else if self.io.scc.irq() {
-            4
-        } else if self.via2.irq() {
-            2
-        } else {
-            self.io.via1.irq() as u8
-        }
+        self.level
     }
     fn interrupt_ack(&mut self, level: u8) -> u8 {
         if level == 7 {
             self.interrupt_switch = false;
+            self.level = self.interrupt_level();
         }
         self.pass(4);
         24 + level

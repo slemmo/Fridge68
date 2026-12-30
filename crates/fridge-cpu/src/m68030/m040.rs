@@ -5,7 +5,7 @@
 //! is that of a copy-back cache. The data itself is always in memory. Programs
 //! see a difference only if they rely on stale lines.
 
-use super::{Abort, Bus32, Cpu, Fault, Replay, Why, NOWHERE, R};
+use super::{Abort, Bus32, Cpu, Fault, Replay, Why, R};
 use crate::fc;
 
 /// How a page may be cached.
@@ -160,7 +160,7 @@ impl<const G: u32> Cpu<G> {
         m.shift = if m.tc & 0x4000 != 0 { 13 } else { 12 };
         if n != 0x805 {
             m.atc.fill(EMPTY);
-            self.hold_addr = NOWHERE;
+            self.forget_code();
         }
     }
 
@@ -307,6 +307,14 @@ impl<const G: u32> Cpu<G> {
     }
     #[inline(always)]
     pub(super) fn refill4<B: Bus32>(&mut self, bus: &mut B, a: u32) -> R<()> {
+        if a & !14 == self.code_line {
+            self.hold = bus.cached_read(self.code_at | a & 12, 4);
+            self.hold_addr = a & !3;
+            return Ok(());
+        }
+        self.new_line4(bus, a)
+    }
+    fn new_line4<B: Bus32>(&mut self, bus: &mut B, a: u32) -> R<()> {
         if a & 1 != 0 {
             self.why = Why::Address(a);
             return Err(Abort);
@@ -320,6 +328,7 @@ impl<const G: u32> Cpu<G> {
                 self.m040.code.fill(bus, p);
                 self.overlap = (bus.now() - before) as u32 / 2;
             }
+            (self.code_line, self.code_at) = (a & !15, p & !15);
             self.hold = bus.cached_read(p & !3, 4);
         } else {
             let before = bus.now();
@@ -389,7 +398,7 @@ impl<const G: u32> Cpu<G> {
                         }
                     }
                 }
-                self.hold_addr = NOWHERE;
+                self.forget_code();
                 Ok(())
             }
             4 if op & 0x20 == 0 => {
@@ -403,7 +412,7 @@ impl<const G: u32> Cpu<G> {
                         *e = EMPTY;
                     }
                 }
-                self.hold_addr = NOWHERE;
+                self.forget_code();
                 Ok(())
             }
             5 if op & 0x18 == 8 => {

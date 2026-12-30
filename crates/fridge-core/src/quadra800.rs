@@ -118,6 +118,7 @@ pub struct QuadraBus {
     kiwi: [u32; 64],
     scc_ready: u64,
     pub interrupt_switch: bool,
+    level: u8,
     pub powered_off: bool,
 }
 
@@ -203,6 +204,7 @@ impl MacQuadra800 {
             kiwi: [0; 64],
             scc_ready: 0,
             interrupt_switch: false,
+            level: 0,
             powered_off: false,
         };
         bus.map_banks();
@@ -250,6 +252,7 @@ impl Machine for MacQuadra800 {
     }
     fn interrupt(&mut self, down: bool) {
         self.bus.interrupt_switch = down;
+        self.bus.reschedule();
     }
     fn halted(&self) -> bool {
         self.cpu.is_halted()
@@ -330,7 +333,20 @@ impl Machine for MacQuadra800 {
 impl QuadraBus {
     // ---- time ------------------------------------------------------------------
 
+    /// Decided whenever a chip was touched or an event is over.
+    fn interrupt_level(&self) -> u8 {
+        if self.interrupt_switch {
+            7
+        } else if self.io.scc.irq() {
+            4
+        } else if self.via2.irq() {
+            2
+        } else {
+            self.io.via1.irq() as u8
+        }
+    }
     fn reschedule(&mut self) {
+        self.level = self.interrupt_level();
         self.due[EV_VIDEO] = self.dafb.due;
         self.due[EV_IO] = cpu_time(self.io.next());
         self.due[EV_SCSI] = cpu_time(self.scsi96.due);
@@ -707,19 +723,12 @@ impl Bus32 for QuadraBus {
     }
     #[inline]
     fn ipl(&mut self) -> u8 {
-        if self.interrupt_switch {
-            7
-        } else if self.io.scc.irq() {
-            4
-        } else if self.via2.irq() {
-            2
-        } else {
-            self.io.via1.irq() as u8
-        }
+        self.level
     }
     fn interrupt_ack(&mut self, level: u8) -> u8 {
         if level == 7 {
             self.interrupt_switch = false;
+            self.level = self.interrupt_level();
         }
         self.pass(4);
         24 + level

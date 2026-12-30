@@ -181,6 +181,9 @@ pub struct Cpu<const G: u32> {
     /// The long word instruction words are being taken from.
     hold_addr: u32,
     hold: u32,
+    /// 68040: the line in the instruction cache used last, and where it is.
+    code_line: u32,
+    code_at: u32,
     /// Address of the last floating-point operand in memory.
     operand: u32,
     /// Internal clocks that run beside the last bus cycle.
@@ -242,6 +245,8 @@ impl<const G: u32> Cpu<G> {
             icache: Default::default(),
             dcache: Default::default(),
             hold_addr: NOWHERE,
+            code_line: NOWHERE,
+            code_at: 0,
             hold: 0,
             operand: 0,
             overlap: 0,
@@ -286,7 +291,7 @@ impl<const G: u32> Cpu<G> {
         self.t1 = v & 0x8000 != 0;
         self.t0 = v & 0x4000 != 0;
         self.set_mode(v & 0x2000 != 0, v & 0x1000 != 0);
-        self.hold_addr = NOWHERE;
+        self.forget_code();
     }
     fn set_mode(&mut self, s: bool, m: bool) {
         *self.bank() = self.a[7];
@@ -323,7 +328,7 @@ impl<const G: u32> Cpu<G> {
     /// Start executing at `pc`, for tests.
     pub fn set_pc(&mut self, pc: u32) {
         self.pc = pc;
-        self.hold_addr = NOWHERE;
+        self.forget_code();
     }
 
     #[inline(always)]
@@ -577,6 +582,10 @@ impl<const G: u32> Cpu<G> {
         self.hold_addr = a & !3;
         Ok(())
     }
+    /// Look for the next instruction word again: memory may look different.
+    fn forget_code(&mut self) {
+        (self.hold_addr, self.code_line) = (NOWHERE, NOWHERE);
+    }
     #[inline(always)]
     fn jump(&mut self, to: u32) {
         self.pc = to;
@@ -586,7 +595,7 @@ impl<const G: u32> Cpu<G> {
     fn set_cacr(&mut self, v: u32) {
         if Self::M040 {
             self.cacr = v & 0x8000_8000;
-            self.hold_addr = NOWHERE;
+            self.forget_code();
             return;
         }
         for (cache, v) in [(&mut self.icache, v), (&mut self.dcache, v >> 8)] {
@@ -598,7 +607,7 @@ impl<const G: u32> Cpu<G> {
             }
         }
         self.cacr = v & 0x3313;
-        self.hold_addr = NOWHERE;
+        self.forget_code();
     }
 
     // ---- exceptions ---------------------------------------------------------------------
