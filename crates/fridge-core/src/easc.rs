@@ -107,9 +107,12 @@ impl Easc {
             _ => {}
         }
     }
+    /// Without the last sample, or it would come back as a loud click when the
+    /// next sound starts.
     fn clear(&mut self) {
         for c in &mut self.channels {
             c.data.clear();
+            (c.level, c.before) = (0, 0);
         }
     }
 
@@ -136,6 +139,18 @@ impl Easc {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_click_from_the_last_sound() {
+        let mut e = Easc::new(0xb0);
+        e.write(0x801, 1);
+        e.write(0x806, 0xe0);
+        e.write(0, 0);
+        assert!((0..10).map(|_| e.sample(22_255)).last().unwrap() < -1000);
+        e.write(0x801, 0);
+        e.write(0x801, 1);
+        assert_eq!(e.sample(22_255), 0);
+    }
 
     #[test]
     fn plays_at_its_own_rate() {

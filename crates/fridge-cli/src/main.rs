@@ -32,7 +32,7 @@ IIci or Quadra 605, 700, 800 or 840AV.
   --do T:ACTION       at T seconds: shot=NAME, move=DX,DY, click, down, up,
                       key=CODE, keydown=CODE, keyup=CODE (Mac key codes),
                       to=X,Y (mouse), floppy=FILE (insert into the internal
-                      drive), wait=SECONDS
+                      drive), wait=SECONDS, record=SECONDS,NAME (sound)
   --interactive       after --seconds, take actions from standard input, one on
                       a line, until it ends
   --state             print the machine state at the end
@@ -307,6 +307,15 @@ fn perform(mac: &mut dyn Machine, act: &str, out: &Path, write: bool) {
                     sync(mac, false);
                 }
             }
+        }
+        "record" => {
+            let (time, file) = arg.split_once(',').unwrap_or_else(|| fail("record=SECONDS,NAME"));
+            let s = time.parse::<f64>().unwrap_or_else(|_| fail(format!("bad number {time}")));
+            mac.audio().clear();
+            let frames = s * mac.clock_hz() as f64 / mac.frame_clocks() as f64;
+            wait(mac, frames as u64);
+            let p = out.join(format!("{file}.wav"));
+            std::fs::write(&p, wav_file(mac.audio())).unwrap_or_else(|e| fail(format!("{}: {e}", p.display())));
         }
         "down" | "up" => mac.set_button(name == "down"),
         "click" => {

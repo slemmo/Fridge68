@@ -90,7 +90,10 @@ impl Asc {
             0..=0x7ff => self.ram[a] = v,
             0x801 => {
                 self.mode = v & 3;
-                self.fifo.iter_mut().for_each(|f| f.data.clear());
+                for f in &mut self.fifo {
+                    f.data.clear();
+                    f.level = 0x80; // the last sample must not return with the next sound
+                }
             }
             0x802 => self.control = v,
             0x803 => {
