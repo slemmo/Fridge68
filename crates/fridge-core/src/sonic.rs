@@ -1,7 +1,8 @@
 //! DP83932 SONIC: the Ethernet controller of the Quadra 700 and 800.
 //!
-//! It works through lists in memory by itself. The network it is connected to
-//! has nobody else on it: packets leave and none arrive, except in loopback.
+//! It works through lists in memory by itself.
+
+use crate::ethernet::{airtime, checksum, Cable};
 
 /// Main memory as the chip sees it.
 pub trait Memory {
@@ -71,11 +72,11 @@ const LCD: u16 = 0x1000;
 
 const PINTR: u16 = 0x8000;
 const LAST_IN_BUFFER: u16 = 0x40;
-/// Bits a second on the cable, and steps a second of the timer.
-const BIT_RATE: u64 = 10_000_000;
+/// Steps a second.
 const TIMER_RATE: u64 = 5_000_000;
 
 pub struct Sonic {
+    pub cable: Cable,
     regs: [u16; 64],
     /// Addresses it listens to, each as CAP0 to CAP2.
     cam: [[u16; 3]; 16],
@@ -83,6 +84,8 @@ pub struct Sonic {
     /// When the packet being sent is out, and when the timer runs over.
     sent: u64,
     timeout: u64,
+    /// When the last packet had arrived.
+    arrived: u64,
     /// Where the last packet description says what comes next.
     sent_link: Option<u32>,
     /// There is no buffer to receive into.
@@ -93,13 +96,24 @@ impl Sonic {
     pub fn new(hz: u64) -> Self {
         let mut regs = [0; 64];
         (regs[CR], regs[TCR], regs[EOBC], regs[SR]) = (RST | STP | RXDIS, 0x0101, 0x02f8, 4);
-        Self { regs, cam: [[0; 3]; 16], hz, sent: u64::MAX, timeout: u64::MAX, sent_link: None, starved: false }
+        Self {
+            cable: Cable::default(),
+            regs,
+            cam: [[0; 3]; 16],
+            hz,
+            sent: u64::MAX,
+            timeout: u64::MAX,
+            arrived: 0,
+            sent_link: None,
+            starved: false,
+        }
     }
     pub fn irq(&self) -> bool {
         self.regs[ISR] & self.regs[IMR] != 0
     }
     pub fn due(&self) -> u64 {
-        self.sent.min(self.timeout)
+        let next = self.cable.arriving.front().map_or(u64::MAX, |p| self.arrived + airtime(p.len() + 4, self.hz));
+        self.sent.min(self.timeout).min(next)
     }
 
     // ---- registers ----------------------------------------------------------------
@@ -210,6 +224,14 @@ impl Sonic {
                 self.sent = now + self.airtime(mem);
             }
         }
+        if now >= self.due() {
+            self.arrived = now;
+            if let Some(p) = self.cable.take() {
+                if self.regs[CR] & (RXEN | RST) == RXEN && self.regs[RCR] >> 9 & 3 == 0 && self.wants(&p[..6]) {
+                    self.receive(&p, 1, mem);
+                }
+            }
+        }
     }
 
     // ---- lists in memory --------------------------------------------------------------
@@ -254,11 +276,10 @@ impl Sonic {
 
     // ---- sending ------------------------------------------------------------------------
 
-    /// How long the next packet takes: at least the shortest one, with its
-    /// preamble, checksum and the gap after it.
+    /// How long the next packet takes.
     fn airtime(&self, mem: &mut dyn Memory) -> u64 {
-        let size = self.field(self.place(UTDA, self.regs[CTDA]), 2, mem) as u64;
-        ((size + 12).max(72) * 8 + 96) * self.hz / BIT_RATE
+        let size = self.field(self.place(UTDA, self.regs[CTDA]), 2, mem);
+        airtime(size as usize + 4, self.hz)
     }
     fn transmit(&mut self, mem: &mut dyn Memory) {
         if self.regs[CTDA] & 1 != 0 && self.sent_link.is_some() {
@@ -290,7 +311,9 @@ impl Sonic {
             if config & 0x2000 == 0 {
                 packet.extend(checksum(&packet).to_le_bytes());
             }
-            self.receive(&packet, mem);
+            self.receive(&packet, 3, mem);
+        } else if good && loopback == 0 {
+            self.cable.send(packet);
         }
         if !good {
             return self.finish_sending(TXER);
@@ -335,8 +358,17 @@ impl Sonic {
             self.next_buffer(mem);
         }
     }
+    /// Whether it listens to packets for this address.
+    fn wants(&self, to: &[u8]) -> bool {
+        let filter = self.regs[RCR];
+        let own = |c: &[u16; 3]| c.iter().flat_map(|w| w.to_le_bytes()).eq(to.iter().copied());
+        to == [0xff; 6] && filter & 0x2800 != 0
+            || to[0] & 1 != 0 && filter & 0x0800 != 0
+            || to[0] & 1 == 0 && filter & 0x1000 != 0
+            || self.cam.iter().enumerate().any(|(i, c)| self.regs[CE] >> i & 1 != 0 && own(c))
+    }
     /// Put a packet, with its checksum, in the buffer and describe it.
-    fn receive(&mut self, packet: &[u8], mem: &mut dyn Memory) {
+    fn receive(&mut self, packet: &[u8], status: u16, mem: &mut dyn Memory) {
         if self.regs[CRDA] & 1 != 0 {
             // The last description was the end of the list. Is it still?
             let link = self.place(URDA, self.regs[LLFA]);
@@ -367,7 +399,7 @@ impl Sonic {
         let (end, room) = (start.wrapping_add(words * 2), room - words);
         (self.regs[RBWC0], self.regs[RBWC1]) = (room as u16, (room >> 16) as u16);
 
-        let mut status = self.regs[RCR] & 0xfe00 | 3; // in loopback, and good
+        let mut status = self.regs[RCR] & 0xfe00 | status;
         status |= match packet {
             [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, ..] => 0x80,
             [first, ..] if first & 1 != 0 => 0x100,
@@ -403,11 +435,6 @@ impl Sonic {
     }
 }
 
-/// The CRC-32 at the end of an Ethernet packet.
-fn checksum(d: &[u8]) -> u32 {
-    !d.iter().fold(!0, |c, &b| (0..8).fold(c ^ b as u32, |c, _| c >> 1 ^ if c & 1 != 0 { 0xedb8_8320 } else { 0 }))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -432,11 +459,6 @@ mod tests {
             let a = at + (n + 1) * step - 2;
             u16::from_be_bytes([self.0[a], self.0[a + 1]])
         }
-    }
-
-    #[test]
-    fn checksum_of_the_standard_text() {
-        assert_eq!(checksum(b"123456789"), 0xcbf4_3926);
     }
 
     /// The order in which Apple's driver stops the chip.
@@ -527,6 +549,19 @@ mod tests {
             assert_eq!(s.read(ISR, 0), PKTRX | TXDN);
             assert_eq!(m.field(0x2100, step, 6), 0);
             assert_eq!(row(&m, 0x2000), [0x0203, 65, 0x400, 3, 0x100, 0]);
+            // From the cable only what is for it, at the speed of the cable.
+            m.fields(0x2000 + 5 * step, step, &[0x2100]);
+            s.write(ISR, 0xffff, 0, &mut m);
+            s.write(RCR, 0, 0, &mut m);
+            let to = |last| [&[0x10, 0x20, 0x30, 0x40, 0x50, last][..], &[7; 54]].concat();
+            s.cable.arriving.extend([to(0x61), to(0x60)]);
+            let start = s.due();
+            s.event(start, &mut m);
+            assert_eq!(s.read(ISR, 0), 0);
+            assert_eq!(s.due() - start, (72 * 8 + 96) * 5 / 2);
+            s.event(s.due(), &mut m);
+            assert_eq!(s.read(ISR, 0) & (PKTRX | RBAE), PKTRX);
+            assert_eq!(row(&m, 0x2100)[..2], [0x41, 64]);
         }
     }
 }

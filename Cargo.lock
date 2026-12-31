@@ -8,6 +8,7 @@ version = "0.1.0"
 dependencies = [
  "fridge-core",
  "fridge-cpu",
+ "fridge-net",
 ]
 
 [[package]]
@@ -26,4 +27,9 @@ name = "fridge-ffi"
 version = "0.1.0"
 dependencies = [
  "fridge-core",
+ "fridge-net",
 ]
+
+[[package]]
+name = "fridge-net"
+version = "0.1.0"

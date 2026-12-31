@@ -43,6 +43,9 @@ typedef struct {
     // that worked. Called on the engine's thread. NULL deletes it for good.
     bool (*trash)(const char *path);
     int32_t cd_id;                // SCSI ID of a CD-ROM drive, or -1 for none
+    // Connect the Ethernet port to the network, through ordinary sockets of
+    // this app. Does nothing for a Mac that has no such port.
+    bool network;
 } FridgeConfig;
 
 typedef struct {

@@ -10,6 +10,7 @@
 use crate::cuda::Cuda;
 use crate::dafb::{Clock, Dafb};
 use crate::easc::Easc;
+use crate::ethernet::Cable;
 use crate::io::{self, Io};
 use crate::iwm::Drive;
 use crate::machine::{Machine, Picture};
@@ -377,6 +378,9 @@ impl Machine for MacQuadra {
         self.bus.io.adb.release_all();
     }
 
+    fn ethernet(&mut self) -> Option<&mut Cable> {
+        (self.bus.board.memory != Memory::MemcJr).then_some(&mut self.bus.sonic.cable)
+    }
     fn drives(&mut self) -> &mut [Drive; 2] {
         self.bus.io.swim.iwm.drives.first_chunk_mut().unwrap()
     }
@@ -492,7 +496,7 @@ impl QuadraBus {
                 }
                 EV_SCSI => self.scsi96.event(),
                 EV_VIA2 => self.via2.advance(self.chip_time(at) / io::E),
-                _ => self.sonic.event(at, &mut Direct { ram: &mut self.ram, map: &self.map }),
+                _ => self.sonic.event(self.now, &mut Direct { ram: &mut self.ram, map: &self.map }),
             }
             self.lines_changed();
         }
@@ -882,7 +886,9 @@ impl Bus32 for QuadraBus {
         self.io.reset(self.chip_time(self.now));
         self.via2.reset();
         self.scsi96.reset();
+        let cable = std::mem::take(&mut self.sonic.cable);
         self.sonic = Sonic::new(self.board.hz);
+        self.sonic.cable = cable;
         self.overlay = true;
         self.restart = false;
         self.lines_changed();

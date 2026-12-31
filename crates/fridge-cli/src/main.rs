@@ -23,6 +23,7 @@ IIci or Quadra 605, 700, 800 or 840AV.
   --hd ID=FILE        SCSI hard disk image, opened read-only unless --write
   --folder ID=DIR     a folder as a SCSI hard disk, read-only unless --write
   --cd FILE           disc in a CD-ROM drive, with SCSI ID 3
+  --network           connect the Ethernet port, through the host's sockets
   --write             let the Mac change the disk image files and folders. What
                       it deletes from a folder is gone for good
   --seconds N         emulated time to run (default 30)
@@ -57,7 +58,7 @@ fn main() {
     let mut args = std::env::args().skip(1);
     let (mut rom, mut ram, mut seconds) = (None, 4.0f64, 30.0f64);
     let (mut floppies, mut disks, mut cds, mut actions) = (vec![], vec![], vec![], vec![]);
-    let mut interactive = false;
+    let (mut interactive, mut network) = (false, false);
     let (mut write, mut state, mut trace, mut wav) = (false, false, 0usize, None);
     let mut peeks = vec![];
     let mut accelerate = 1.0f64;
@@ -87,6 +88,7 @@ fn main() {
                 actions.push((t.parse::<f64>().unwrap_or_else(|_| fail("bad time in --do")), act.to_string()));
             }
             "--state" => state = true,
+            "--network" => network = true,
             "--interactive" => interactive = true,
             "--peek" => {
                 let v = val();
@@ -129,6 +131,11 @@ fn main() {
         mac.scsi().cdroms[3] = Some(drive);
     }
 
+    if network {
+        mac.ethernet().unwrap_or_else(|| fail("this Mac has no Ethernet port")).connected = true;
+        NETWORK.set(Some(fridge_net::Router::new()));
+    }
+
     actions.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut actions = actions.into_iter().peekable();
     let started = std::time::Instant::now();
@@ -160,7 +167,7 @@ fn main() {
                 mac.step();
             }
         } else {
-            mac.run_frame();
+            run_frame(mac);
         }
         if wav.is_some() {
             sound.append(mac.audio());
@@ -237,6 +244,18 @@ fn save_floppy(f: &str, mut d: Floppy) {
     }
 }
 
+thread_local! {
+    static NETWORK: std::cell::RefCell<Option<fridge_net::Router>> = const { std::cell::RefCell::new(None) };
+}
+fn run_frame(mac: &mut dyn Machine) {
+    mac.run_frame();
+    NETWORK.with_borrow_mut(|n| {
+        if let (Some(n), Some(c)) = (n, mac.ethernet()) {
+            n.exchange(&mut c.sent, &mut c.arriving);
+        }
+    });
+}
+
 fn perform(mac: &mut dyn Machine, act: &str, out: &Path, write: bool) {
     let (name, arg) = act.split_once('=').unwrap_or((act, ""));
     let code = || {
@@ -244,7 +263,7 @@ fn perform(mac: &mut dyn Machine, act: &str, out: &Path, write: bool) {
         u8::from_str_radix(a, if a.len() < arg.len() { 16 } else { 10 })
             .unwrap_or_else(|_| fail(format!("bad key {arg}")))
     };
-    let wait = |mac: &mut dyn Machine, frames| (0..frames).for_each(|_| mac.run_frame());
+    let wait = |mac: &mut dyn Machine, frames| (0..frames).for_each(|_| run_frame(mac));
     match name {
         "shot" => {
             let p = out.join(format!("{arg}.png"));
@@ -282,7 +301,7 @@ fn perform(mac: &mut dyn Machine, act: &str, out: &Path, write: bool) {
             let s = arg.parse::<f64>().unwrap_or_else(|_| fail(format!("bad number {arg}")));
             let until = mac.now() + (s * mac.clock_hz() as f64) as u64;
             while mac.now() < until && !mac.powered_off() {
-                mac.run_frame();
+                run_frame(mac);
                 mac.audio().clear();
                 if mac.frames() % 60 == 0 {
                     sync(mac, false);

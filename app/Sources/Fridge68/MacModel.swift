@@ -52,6 +52,8 @@ enum MacModel: UInt32, Codable, CaseIterable, Identifiable {
         default: false
         }
     }
+    /// Has an Ethernet port that we emulate.
+    var ethernet: Bool { self == .quadra700 || self == .quadra800 }
     var display: String {
         colour
             ? "13-inch colour monitor, 640 by 480 pixels, up to 256 colours"

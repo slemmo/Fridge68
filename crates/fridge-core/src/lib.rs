@@ -10,6 +10,7 @@ pub mod dafb;
 pub mod disk;
 pub mod easc;
 pub mod egret;
+pub mod ethernet;
 pub mod floppy;
 pub mod folder;
 pub mod gcr;

@@ -29,6 +29,7 @@ pub struct FridgeConfig {
     clock: u32,
     trash: Option<session::TrashFn>,
     cd_id: i32,
+    network: bool,
 }
 
 unsafe fn path(p: *const c_char) -> PathBuf {
@@ -60,6 +61,7 @@ pub unsafe extern "C" fn fridge_start(c: *const FridgeConfig, error: *mut c_char
         clock: c.clock,
         trash: c.trash,
         cd: usize::try_from(c.cd_id).ok(),
+        network: c.network,
     };
     match Session::start(config) {
         Ok(s) => Box::into_raw(Box::new(s)),

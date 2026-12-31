@@ -12,6 +12,7 @@ struct SettingsView: View {
         case floppies = "Floppy drives"
         case hardDisks = "Hard drives"
         case cd = "CD-ROM drive"
+        case network = "Network"
         case display = "Display"
         case sound = "Sound"
         case input = "Keyboard and mouse"
@@ -27,6 +28,7 @@ struct SettingsView: View {
             case .floppies: "opticaldiscdrive"
             case .hardDisks: "internaldrive"
             case .cd: "opticaldisc"
+            case .network: "network"
             case .display: "display"
             case .sound: "speaker.wave.2"
             case .input: "keyboard"
@@ -35,7 +37,7 @@ struct SettingsView: View {
     }
     private static let groups: [(String, [Page])] = [
         ("Settings", [.about, .machine, .configurations]),
-        ("Hardware", [.cpu, .memory, .floppies, .hardDisks, .cd]),
+        ("Hardware", [.cpu, .memory, .floppies, .hardDisks, .cd, .network]),
         ("Host", [.display, .sound, .input]),
     ]
 
@@ -90,6 +92,7 @@ struct SettingsView: View {
         case .floppies: FloppyPage(emulator: emulator)
         case .hardDisks: HardDiskPage(emulator: emulator)
         case .cd: CDPage(emulator: emulator)
+        case .network: NetworkPage(c: $emulator.configuration)
         case .display: DisplayPage(c: $emulator.configuration)
         case .sound: SoundPage(c: $emulator.configuration)
         case .input: InputPage(c: $emulator.configuration)
@@ -479,6 +482,23 @@ private struct CDPage: View {
             Note("Works with images of data discs, such as .iso, .toast and .bin files. Music tracks do not play yet.")
             Note("If a disc is in the drive, eject it in the Mac first. The next disc waits until then.")
             Note("The Quadras start from a system CD by themselves. The Mac needs a CD-ROM driver for other discs.")
+        }
+    }
+}
+
+private struct NetworkPage: View {
+    @Binding var c: Configuration
+    var body: some View {
+        Page {
+            Toggle("Connect the Ethernet port", isOn: Binding(get: { c.hasNetwork }, set: { c.network = $0 }))
+                .disabled(!c.mac.ethernet)
+            if c.mac.ethernet {
+                Note("The emulated Mac uses the internet through this Mac. In Mac OS, open the TCP/IP control panel, choose Ethernet, and configure it using a DHCP server.")
+                Note("It can also reach other devices on your network, and macOS may ask you to allow that. Nothing outside can connect to the emulated Mac.")
+                Note("Browsers from that time cannot open most of today's websites, because those need newer encryption.")
+            } else {
+                Note("Fridge68 emulates the Ethernet port of the Quadra 700 and the Quadra 800. The \(c.mac.name) has no network connection yet.")
+            }
         }
     }
 }

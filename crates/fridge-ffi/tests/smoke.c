@@ -21,7 +21,7 @@ int main(int argc, char **argv) {
     assert(!fridge_check_rom("/nonexistent", text, 10) && strlen(text) == 9);
 
     FridgeHardDisk hd = {argv[2], 3, true};
-    FridgeConfig c = {argv[1], least, 2, &hd, 1, NULL, 3000000000u, NULL, -1};
+    FridgeConfig c = {argv[1], least, 2, &hd, 1, NULL, 3000000000u, NULL, -1, true};
     if (argc == 4) c.cd_id = 4;
     FridgeConfig bad = c;
     bad.ram_kb = 3000;

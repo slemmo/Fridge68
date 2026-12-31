@@ -6,6 +6,7 @@ use fridge_core::floppy::Floppy;
 use fridge_core::folder::{self, FolderDisk};
 use fridge_core::machine::Picture;
 use fridge_core::{pace, Machine, Model};
+use fridge_net::Router;
 use std::collections::VecDeque;
 use std::ffi::{c_char, CString};
 use std::os::unix::ffi::OsStrExt;
@@ -41,6 +42,8 @@ pub struct Config {
     pub hard_disks: Vec<(usize, PathBuf, bool)>,
     /// SCSI ID of a CD-ROM drive.
     pub cd: Option<usize>,
+    /// Connect the Ethernet port, if there is one.
+    pub network: bool,
     /// Where parameter RAM is kept between runs.
     pub pram: Option<PathBuf>,
     /// Seconds since 1904 in local time.
@@ -179,6 +182,10 @@ impl Session {
         if let Some(p) = config.pram.as_ref().and_then(|p| std::fs::read(p).ok()).filter(|p| p.len() == 256) {
             mac.rtc().pram.copy_from_slice(&p);
         }
+        let network = mac.ethernet().filter(|_| config.network).map(|c| {
+            c.connected = true;
+            Router::new()
+        });
         let shared = Arc::new(Shared::default());
         let (commands, receiver) = channel();
         let saved_pram = mac.rtc().pram;
@@ -191,6 +198,7 @@ impl Session {
             cd: config.cd,
             cd_queue: None,
             cd_since: None,
+            network,
             pram: config.pram,
             saved_pram,
             speed: Speed::Exact,
@@ -286,6 +294,7 @@ struct Worker {
     cd: Option<usize>,
     cd_queue: Option<PathBuf>,
     cd_since: Option<u64>,
+    network: Option<Router>,
     pram: Option<PathBuf>,
     saved_pram: [u8; 256],
     speed: Speed,
@@ -433,6 +442,9 @@ impl Worker {
                 let drop = a.ring.len() - AUDIO_START;
                 a.ring.drain(..drop);
             }
+        }
+        if let (Some(n), Some(c)) = (&mut self.network, self.mac.ethernet()) {
+            n.exchange(&mut c.sent, &mut c.arriving);
         }
         self.change_cd();
         for d in 0..2 {

@@ -1,5 +1,6 @@
 //! What every emulated Mac offers to the program around it.
 
+use crate::ethernet::Cable;
 use crate::iwm::Drive;
 use crate::rtc::Rtc;
 use crate::scsi::Scsi;
@@ -110,6 +111,11 @@ pub trait Machine: Send {
     fn set_button(&mut self, down: bool);
     /// Let go of every key and the mouse button.
     fn release_input(&mut self);
+
+    /// Its Ethernet port, if it has one.
+    fn ethernet(&mut self) -> Option<&mut Cable> {
+        None
+    }
 
     fn drives(&mut self) -> &mut [Drive; 2];
     fn scsi(&mut self) -> &mut Scsi;
