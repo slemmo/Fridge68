@@ -16,6 +16,7 @@ mod exec;
 mod fpu;
 mod m040;
 mod mmu;
+mod pipeline;
 
 pub use fpu::Fpu;
 pub use m040::{Mmu040, Mode};
@@ -194,8 +195,7 @@ pub struct Cpu<const G: u32> {
     operand: u32,
     /// Internal clocks that run beside the last bus cycle.
     overlap: u32,
-    /// 68040: when a change of an address register can be used.
-    settled: [u64; 8],
+    pipe: pipeline::Pipeline,
 
     why: Why,
     /// Address registers to put back if the instruction is restarted.
@@ -258,7 +258,7 @@ impl<const G: u32> Cpu<G> {
             hold: 0,
             operand: 0,
             overlap: 0,
-            settled: [0; 8],
+            pipe: Default::default(),
             why: Why::None,
             undo: Default::default(),
             undo_n: 0,
@@ -356,25 +356,6 @@ impl<const G: u32> Cpu<G> {
             fc::USER_PROGRAM
         }
     }
-    /// Change an address register in the last stage of the pipeline.
-    #[inline(always)]
-    fn set_a<B: Bus32>(&mut self, bus: &mut B, r: usize, v: u32) {
-        self.a[r] = v;
-        if Self::M040 {
-            self.settled[r] = bus.processor_clocks() + 3;
-        }
-    }
-    /// The 68040 works out addresses two stages before it changes registers, so
-    /// an address waits for a register that the last two instructions loaded.
-    #[inline(always)]
-    fn settle<B: Bus32>(&mut self, bus: &mut B, r: usize) {
-        if Self::M040 {
-            let left = self.settled[r].saturating_sub(bus.processor_clocks());
-            if left != 0 {
-                self.clk4(bus, left as u32);
-            }
-        }
-    }
     /// Change an address register before the instruction is sure to finish.
     #[inline(always)]
     fn step_a(&mut self, r: usize, v: u32) {
@@ -392,7 +373,7 @@ impl<const G: u32> Cpu<G> {
             self.work(bus, n);
         }
     }
-    /// `n` clocks beyond the one that the 68040 needs for any instruction.
+    /// `n` clocks on the 68040 that do not belong to an instruction.
     #[inline(always)]
     fn clk4<B: Bus32>(&mut self, bus: &mut B, n: u32) {
         if Self::M040 {
@@ -676,7 +657,7 @@ impl<const G: u32> Cpu<G> {
         self.set_mode(true, self.m);
         (self.t0, self.t1) = (false, false);
         self.clk(bus, 8);
-        self.clk4(bus, 8);
+        self.clk4(bus, 16);
         for &(sz, v) in extra {
             self.push_raw(bus, sz, v)?;
         }
@@ -823,7 +804,6 @@ impl<const G: u32> Cpu<G> {
             return;
         }
         self.instructions += 1;
-        self.clk4(bus, 1);
         self.start = self.pc;
         self.f_start = self.f;
         self.undo_n = 0;
@@ -833,7 +813,12 @@ impl<const G: u32> Cpu<G> {
             return self.step_traced(bus);
         }
         let ok = match self.fetch(bus) {
-            Ok(op) => self.exec(bus, op),
+            Ok(op) => {
+                self.enter(op);
+                let done = self.exec(bus, op);
+                self.leave(bus);
+                done
+            }
             Err(e) => Err(e),
         };
         self.replay_n = std::mem::take(&mut self.next_replay);
@@ -846,7 +831,12 @@ impl<const G: u32> Cpu<G> {
         let every = self.t1;
         self.changed_flow = false;
         let ok = match self.fetch(bus) {
-            Ok(op) => self.exec(bus, op),
+            Ok(op) => {
+                self.enter(op);
+                let done = self.exec(bus, op);
+                self.leave(bus);
+                done
+            }
             Err(e) => Err(e),
         };
         self.replay_n = std::mem::take(&mut self.next_replay);
@@ -907,7 +897,11 @@ impl<const G: u32> Cpu<G> {
             self.a[7] = sp.wrapping_add(size);
             self.set_sr(sr as u16);
             self.clk(bus, 10);
-            self.clk4(bus, 12);
+            match word >> 12 {
+                1 | 7 => self.longer(2, 10),
+                3 => self.longer(1, 7),
+                n => self.longer(0, (n / 2) as u8),
+            }
             if word >> 12 == 1 {
                 // The throwaway frame: the real one is on the other stack.
                 continue;

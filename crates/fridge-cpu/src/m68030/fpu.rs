@@ -1,7 +1,7 @@
 //! The 68882 as the 68030 sees it, coprocessor 1, and the 68040's own unit.
 
 use super::exec::{allowed, ALL, CONTROL_ALT};
-use super::{Abort, Bus32, Cpu, Ea, Why, R};
+use super::{pipeline, Abort, Bus32, Cpu, Ea, Why, R};
 use crate::float80::{self as f, compare, Ctx, Mode, Prec, X};
 use std::cmp::Ordering;
 
@@ -31,6 +31,7 @@ pub struct Fpu {
     busy: u64,
     /// The register that the result goes to.
     target: usize,
+    unit: Unit,
 }
 impl Default for Fpu {
     fn default() -> Self {
@@ -45,6 +46,7 @@ impl Default for Fpu {
             pending: 0,
             busy: 0,
             target: 0,
+            unit: Unit::default(),
         }
     }
 }
@@ -119,18 +121,57 @@ impl Fpu {
 /// Bytes in memory for each operand format.
 const SIZES: [u32; 8] = [4, 4, 12, 12, 2, 8, 1, 12];
 
-/// 68040 clocks beyond the first. The functions in software take as long as
-/// Motorola's package needs, roughly.
-fn clocks4(op: u32) -> u32 {
-    match op {
-        0x00 | 0x18 | 0x1a | 0x40 | 0x44 | 0x58 | 0x5a | 0x5c | 0x5e | 0x38 | 0x3a => 1,
+/// The floating-point unit of the 68040 has three stages. For how long each has
+/// an operation: the first passes it on after `convert`, and stays busy a clock
+/// longer.
+struct Stages {
+    convert: u32,
+    busy: u32,
+    execute: u32,
+    finish: u32,
+}
+/// M68040 User's Manual, section 10.7.
+fn stages(op: u32, extended: bool, trivial: bool) -> Stages {
+    let more = extended as u32;
+    let execute = match op {
+        _ if trivial => return Stages { convert: 4 + more, busy: 4 + more, execute: 0, finish: 0 },
         0x20 | 0x24 | 0x60 | 0x64 => 37,
-        0x22 | 0x28 | 0x62 | 0x66 | 0x68 | 0x6c => 2,
-        0x23 | 0x27 | 0x63 | 0x67 => 4,
-        0x04 | 0x41 | 0x45 => 102,
+        0x22 | 0x28 | 0x62 | 0x66 | 0x68 | 0x6c | 0x38 | 0x3a => 3,
+        0x23 | 0x27 | 0x63 | 0x67 => 5,
+        0x04 | 0x41 | 0x45 => 103,
+        // Motorola's package in software, roughly.
         0x01 | 0x03 | 0x1e | 0x1f | 0x26 => 300,
         0x21 | 0x25 => 700,
         _ => 1000,
+    };
+    Stages { convert: 2 + more, busy: 3 + more, execute, finish: if matches!(op, 0x38 | 0x3a) { 1 } else { 2 } }
+}
+/// When each stage of the 68040's unit is free, and each register is known.
+#[derive(Clone, Copy, Debug, Default)]
+struct Unit {
+    convert: u64,
+    execute: u64,
+    finish: u64,
+    known: [u64; 8],
+}
+impl Unit {
+    /// Send an operation through. It waits for the registers it needs first; the
+    /// manual does not say if it could get a result any sooner.
+    fn run(&mut self, start: u64, s: Stages) -> u64 {
+        let start = start.max(self.convert);
+        self.convert = start + s.busy as u64;
+        let ready = start + s.convert as u64;
+        if s.execute == 0 {
+            return ready;
+        }
+        let at = ready.max(self.execute);
+        self.execute = at + s.execute as u64;
+        let at = self.execute.max(self.finish);
+        self.finish = at + s.finish as u64 + 1;
+        at + s.finish as u64
+    }
+    fn empty(&self) -> u64 {
+        self.known.iter().fold(self.convert.max(self.execute).max(self.finish), |a, &b| a.max(b))
     }
 }
 /// The operations the 68040 leaves to software.
@@ -138,41 +179,74 @@ fn in_software(op: u32) -> bool {
     op < 0x40 && !matches!(op, 0x00 | 0x04 | 0x18 | 0x1a | 0x20 | 0x22 | 0x23 | 0x24 | 0x27 | 0x28 | 0x38 | 0x3a)
 }
 
-/// 68882 clocks that an operation takes beside the processor and what comes
-/// next, register to register. The time before that is `HEAD`. From Motorola's
-/// tables, or typical values for the functions.
-fn tail(op: u32) -> u32 {
-    match op {
-        0x00 => 0,
-        0x18 | 0x1a => 17,
-        0x3a => 12,
-        0x01 | 0x03 => 36,
-        0x02 | 0x19 => 600,
+/// Clocks of a 68882 instruction. The last `tail` of the total run beside the
+/// processor, and the first `head` can run beside the tail before it.
+struct Clocks {
+    head: u32,
+    tail: u32,
+    total: u32,
+}
+/// Everything from here to `STORE`: MC68881/MC68882 User's Manual, table 8-3.
+fn clocks(op: u32, format: Option<u32>) -> Clocks {
+    let tail = match op {
+        0x01 | 0x03 => 37,
         0x04 => 89,
-        0x06 | 0x08 => 540,
-        0x09 => 640,
-        0x0a | 0x0c | 0x1c => 420,
-        0x0d => 680,
+        0x0a => 385,
         0x0e | 0x1d => 373,
-        0x0f => 460,
-        0x10..=0x12 => 510,
-        0x14..=0x16 => 560,
-        0x1e | 0x1f | 0x26 => 28,
+        0x0f => 455,
+        0x10 => 479,
+        0x14 => 507,
+        0x18 | 0x1a | 0x38 => 17,
         0x20 => 87,
-        0x21 | 0x25 => 75,
         0x22 | 0x28 => 35,
         0x23 => 55,
         0x24 => 53,
         0x27 => 43,
         0x30..=0x37 => 433,
+        0x3a => 15,
+        // Not looked up: typical values.
+        0x02 | 0x19 => 600,
+        0x06 | 0x08 => 540,
+        0x09 => 640,
+        0x0c | 0x1c => 420,
+        0x0d => 680,
+        0x11 | 0x12 => 510,
+        0x15 | 0x16 => 560,
+        0x1e | 0x1f | 0x26 => 28,
+        0x21 | 0x25 => 75,
         _ => 17,
-    }
+    };
+    let two = matches!(op, 0x20..=0x28 | 0x38);
+    let (head, more, total) = match format {
+        None => (17, 0, 21),
+        Some(0 | 4 | 6) if two => (21, 19, 59),
+        Some(0 | 4 | 6) => (21, 11, 51),
+        Some(1) => (30, 3, 34),
+        Some(5) => (36, 3, 40),
+        Some(2) => (42, 3, 46),
+        _ if two => (13, 792, 874),
+        _ => (13, 794, 876),
+    };
+    Clocks { head, tail: tail + more, total: tail + total }
 }
-/// Clocks to start an operation.
-const HEAD: u32 = 21;
-/// More clocks of the start for an operand from memory or a data register: a
-/// coprocessor cycle for each long word, and the conversion.
-const OPERAND: [u32; 8] = [25, 17, 15, 40, 25, 19, 25, 15];
+/// FMOVE to a register. `wait`: it needs the last result.
+fn move_clocks(format: Option<u32>, wait: bool) -> Clocks {
+    let (head, tail, total) = match (format, wait) {
+        (None, false) => (21, 0, 21),
+        (None, true) => (10, 0, 21),
+        (Some(0 | 4 | 6), _) => (21, 8, 48),
+        (Some(1), false) => (34, 0, 34),
+        (Some(1), true) => (28, 6, 34),
+        (Some(5), false) => (40, 0, 40),
+        (Some(5), true) => (34, 6, 40),
+        (Some(2), false) => (46, 0, 46),
+        (Some(2), true) => (40, 6, 46),
+        _ => (13, 809, 891),
+    };
+    Clocks { head, tail, total }
+}
+/// FMOVE to memory, by format.
+const STORE: [u32; 8] = [110, 38, 50, 2006, 110, 44, 110, 2020];
 
 impl<const G: u32> Cpu<G> {
     fn no_coprocessor<T>(&mut self) -> R<T> {
@@ -180,12 +254,83 @@ impl<const G: u32> Cpu<G> {
     }
     /// Wait for the end of the calculation.
     fn fpu_wait<B: Bus32>(&mut self, bus: &mut B) {
-        if !Self::M040 {
-            let left = self.fpu.busy.saturating_sub(bus.processor_clocks());
-            if left != 0 {
-                bus.idle(left as u32);
-            }
+        let until = if Self::M040 { self.fpu.unit.empty() } else { self.fpu.busy };
+        self.idle_until(bus, until);
+    }
+    fn idle_until<B: Bus32>(&mut self, bus: &mut B, until: u64) {
+        let left = until.saturating_sub(self.instant(bus));
+        if left != 0 {
+            self.work(bus, left as u32);
         }
+    }
+    /// An operation on the 68040: `from` memory, or registers.
+    fn fpu_time4<B: Bus32>(
+        &mut self,
+        bus: &mut B,
+        code: u32,
+        format: Option<u32>,
+        src: (X, usize),
+        to: usize,
+        prec: Prec,
+    ) {
+        let mut u = self.fpu.unit;
+        // The integer unit goes on when the first stage has taken the operand.
+        self.idle_until(bus, u.convert.saturating_sub(self.pipe.time.address as u64));
+        let mut start = self.instant(bus) + self.pipe.time.address as u64;
+        let extended = matches!(prec, Prec::Ext);
+        if format == Some(2) {
+            self.longer(1, 1);
+        }
+        if format.is_none() {
+            start = start.max(u.known[src.1]);
+        }
+        let special = |x: X| x.is_zero() || x.is_nan() || x.is_inf();
+        let moving = matches!(code, 0x00 | 0x18 | 0x1a | 0x40 | 0x44 | 0x58 | 0x5a | 0x5c | 0x5e);
+        let whole = Stages { convert: 2, busy: if src.0.sign() { 12 } else { 11 }, execute: 5, finish: 2 };
+        let known = if matches!(format, Some(0 | 4 | 6)) {
+            // Converted first, on a way of its own.
+            let known = u.run(start, whole);
+            if moving {
+                known
+            } else {
+                u.run(known, stages(code, false, special(src.0)))
+            }
+        } else if moving {
+            let n = match format {
+                None if extended => 2,
+                None => 5,
+                Some(2) => 4 + 2 * !extended as u32,
+                Some(5) if matches!(prec, Prec::Single) => 5,
+                _ => 3,
+            };
+            u.run(start, Stages { convert: n, busy: n, execute: 0, finish: 0 })
+        } else {
+            let d = self.fpu.fp[to];
+            let trivial = match code {
+                0x22 | 0x28 | 0x62 | 0x66 | 0x68 | 0x6c | 0x38 => special(src.0) && special(d),
+                0x20 | 0x23 | 0x24 | 0x27 | 0x60 | 0x63 | 0x64 | 0x67 => special(src.0) || special(d),
+                _ => special(src.0),
+            };
+            if matches!(code, 0x20..=0x28 | 0x38 | 0x60..=0x6c) {
+                start = start.max(u.known[to]);
+            }
+            u.run(start, stages(code, format == Some(2), trivial))
+        };
+        if !matches!(code, 0x38 | 0x3a) {
+            u.known[to] = known;
+        }
+        self.fpu.unit = u;
+    }
+    /// The time of an instruction. `bus_time` of it has passed already, in cycles
+    /// for the operand.
+    fn fpu_time<B: Bus32>(&mut self, bus: &mut B, c: Clocks, bus_time: u32) {
+        let start = self.instant(bus).saturating_sub(bus_time as u64);
+        let wait = self.fpu.busy.saturating_sub(start + c.head as u64);
+        if wait != 0 {
+            self.work(bus, wait as u32);
+        }
+        self.clk(bus, c.total.saturating_sub(c.tail + bus_time));
+        self.fpu.busy = self.fpu.busy.max(bus.processor_clocks() + c.tail as u64);
     }
     /// Report an exception the previous instruction left behind.
     fn fpu_ready(&mut self) -> R<()> {
@@ -212,6 +357,7 @@ impl<const G: u32> Cpu<G> {
                         self.fpu_ready()?;
                         let d = self.fetch(bus)? as i16 as u32;
                         let yes = self.fpu_condition(w)?;
+                        // DBcc itself has the rest.
                         self.clk(bus, 14);
                         self.dbcc(bus, op as usize & 7, yes, at.wrapping_add(d))
                     }
@@ -222,7 +368,7 @@ impl<const G: u32> Cpu<G> {
                             3 => _ = self.fetch32(bus)?,
                             _ => {}
                         }
-                        self.clk(bus, 14);
+                        self.clk(bus, 18);
                         if self.fpu_condition(w)? {
                             self.trap(Why::After(7))
                         } else {
@@ -235,7 +381,7 @@ impl<const G: u32> Cpu<G> {
                         }
                         self.fpu_ready()?;
                         let yes = self.fpu_condition(w)?;
-                        self.clk(bus, 14);
+                        self.clk(bus, 16);
                         let ea = self.ea(bus, op, 1)?;
                         self.store(bus, ea, 1, if yes { 0xff } else { 0 })
                     }
@@ -246,8 +392,10 @@ impl<const G: u32> Cpu<G> {
                 self.fpu_ready()?;
                 let at = self.pc;
                 let d = if k == 2 { self.fetch(bus)? as i16 as u32 } else { self.fetch32(bus)? };
-                self.clk(bus, 14);
+                self.clk(bus, 18);
                 if self.fpu_condition(op)? {
+                    self.clk(bus, 2);
+                    self.longer(1, 1);
                     self.jump(at.wrapping_add(d));
                 }
                 Ok(())
@@ -339,7 +487,8 @@ impl<const G: u32> Cpu<G> {
         }
         let size = if self.fpu.null { 4 } else { 4 + (VERSION & 0xff) };
         let Ea::M(a, fc) = self.ea(bus, op, size)? else { unreachable!() };
-        self.clk(bus, 14);
+        // 16 and 100 clocks, with the bus cycles.
+        self.clk(bus, if self.fpu.null { 13 } else { 100u32.saturating_sub(3 * size / 4) });
         if self.fpu.null {
             return self.wr(bus, a, fc, 4, 0);
         }
@@ -367,8 +516,8 @@ impl<const G: u32> Cpu<G> {
         if !allowed(op, CONTROL_ALT | 0x10) {
             return self.no_coprocessor();
         }
+        self.fpu_wait(bus);
         let Ea::M(a, fc) = self.ea(bus, op, 4)? else { unreachable!() };
-        self.clk4(bus, 2);
         self.wr(bus, a, fc, 4, if self.fpu.null { 0 } else { 0x4100_0000 })
     }
     fn frestore<B: Bus32>(&mut self, bus: &mut B, op: u32) -> R<()> {
@@ -386,8 +535,9 @@ impl<const G: u32> Cpu<G> {
             let Ea::M(a, fc) = self.ea(bus, op, 4)? else { unreachable!() };
             (a, fc)
         };
-        self.clk(bus, 14);
         let word = self.rd(bus, a, fc, 4)?;
+        // 21 and 105 clocks, with the bus cycles.
+        self.clk(bus, if word >> 24 == 0 { 18 } else { 105u32.saturating_sub(3 * (word >> 16 & 0xff) / 4) });
         let size = if word >> 24 == 0 {
             self.fpu = Fpu { leave_to_software: self.fpu.leave_to_software, ..Fpu::default() };
             0
@@ -427,7 +577,9 @@ impl<const G: u32> Cpu<G> {
                     if Self::M040 && self.fpu.leave_to_software {
                         return self.unimplemented(11, None);
                     }
-                    self.clk(bus, 30);
+                    if !Self::M040 {
+                        self.fpu_time(bus, Clocks { head: 10, tail: 0, total: 32 }, 0);
+                    }
                     self.clk4(bus, 300);
                     let v = c.constant(code);
                     return self.fpu_result(to, v, c.exc);
@@ -438,28 +590,25 @@ impl<const G: u32> Cpu<G> {
                     return self.no_coprocessor();
                 }
                 self.operand = 0;
-                let src = if w >> 13 == 0 {
-                    self.fpu.fp[from as usize]
-                } else {
-                    let v = self.fpu_read(bus, op, from, &mut c)?;
-                    self.clk(bus, OPERAND[from as usize]);
-                    v
-                };
+                let src = if w >> 13 == 0 { self.fpu.fp[from as usize] } else { self.fpu_read(bus, op, from, &mut c)? };
                 self.fpu.fpiar = self.start;
                 if !Self::M040 {
-                    let conflict = self.fpu.target == to || w >> 13 == 0 && self.fpu.target == from as usize;
-                    // FMOVE does not read the register that it replaces.
-                    if conflict && (code != 0 || w >> 13 == 0 && self.fpu.target == from as usize) {
-                        self.fpu_wait(bus);
+                    let format = (w >> 13 != 0).then_some(from);
+                    let needed = self.fpu.target == to || format.is_none() && self.fpu.target == from as usize;
+                    let mut t = match code {
+                        0 => move_clocks(format, needed || !matches!(c.prec, Prec::Ext)),
+                        _ => clocks(code, format),
+                    };
+                    let in_register = op & 0x38 == 0;
+                    if format.is_some() && in_register {
+                        t.total -= 5;
                     }
-                    self.clk(bus, HEAD);
-                    let tail = tail(code);
-                    if tail != 0 {
-                        // It starts to calculate when the last one is done.
-                        self.fpu_wait(bus);
-                        self.fpu.busy = bus.processor_clocks() + tail as u64;
-                        self.fpu.target = to;
-                    }
+                    let bus_time = match format {
+                        Some(f) if !in_register => 3 * SIZES[f as usize].div_ceil(4),
+                        _ => 0,
+                    };
+                    self.fpu_time(bus, t, bus_time);
+                    self.fpu.target = to;
                 }
                 if Self::M040 {
                     if self.fpu.leave_to_software {
@@ -471,10 +620,11 @@ impl<const G: u32> Cpu<G> {
                             return self.unimplemented(55, None);
                         }
                     }
-                    self.clk4(bus, clocks4(code));
                     if rounded {
                         c.prec = if code & 4 == 0 { Prec::Single } else { Prec::Double };
                     }
+                    let format = (w >> 13 != 0).then_some(from);
+                    self.fpu_time4(bus, code, format, (src, from as usize), to, c.prec);
                 }
                 self.fpu_operate(code, src, to, w, c)
             }
@@ -620,10 +770,7 @@ impl<const G: u32> Cpu<G> {
             0 => X::from_i32(v[0] as i32),
             1 => X::from_f32_bits(v[0]),
             2 => X { se: (v[0] >> 16) as u16, m: (v[1] as u64) << 32 | v[2] as u64 },
-            3 => {
-                self.clk(bus, 800);
-                c.from_packed(v)
-            }
+            3 => c.from_packed(v),
             4 => X::from_i32(v[0] as i16 as i32),
             5 => X::from_f64_bits((v[0] as u64) << 32 | v[1] as u64),
             _ => X::from_i32(v[0] as i8 as i32),
@@ -637,9 +784,6 @@ impl<const G: u32> Cpu<G> {
             return self.no_coprocessor();
         }
         let v = self.fpu.fp[w as usize >> 7 & 7];
-        if self.fpu.target == w as usize >> 7 & 7 {
-            self.fpu_wait(bus);
-        }
         let mut c = Ctx::from_fpcr(self.fpu.fpcr);
         c.prec = Prec::Ext;
         let mut out = [0u32; 3];
@@ -661,19 +805,26 @@ impl<const G: u32> Cpu<G> {
             }
             _ => {
                 let factor = if format == 7 { self.d[w as usize >> 4 & 7] } else { w };
-                self.clk(bus, 1900);
                 out = c.to_packed(v, ((factor << 25) as i32) >> 25);
             }
         }
-        self.clk(
-            bus,
-            match format {
-                2 => 40,
-                1 | 5 => 50,
-                _ => 80,
-            },
-        );
-        self.clk4(bus, 2);
+        if !Self::M040 {
+            // The operand's bus cycles are still to come. Only the binary formats
+            // can start beside a calculation, unless they need its result.
+            let bus_time = if in_register { 2 } else { 3 * size.div_ceil(4) };
+            let total = STORE[format as usize] - bus_time;
+            let free = matches!(format, 1 | 2 | 5) && self.fpu.target != w as usize >> 7 & 7;
+            self.fpu_time(bus, Clocks { head: if free { total } else { 0 }, tail: 0, total }, 0);
+        }
+        if Self::M040 {
+            let whole = matches!(format, 0 | 4 | 6);
+            let u = &self.fpu.unit;
+            let from = u.convert.max(u.known[w as usize >> 7 & 7]);
+            self.idle_until(bus, from);
+            self.fpu.unit.convert = self.instant(bus) + if whole { 9 } else { 3 + (format == 2) as u64 };
+            let k = op >> 3 & 7;
+            self.pipe.time = pipeline::storing(whole, format == 2, k, op & 7);
+        }
         if in_register {
             self.store(bus, Ea::D(op as usize & 7), size, out[0])?;
         } else {
@@ -692,7 +843,6 @@ impl<const G: u32> Cpu<G> {
 
     /// FMOVE and FMOVEM of the control registers.
     fn fpu_control<B: Bus32>(&mut self, bus: &mut B, op: u32, w: u32) -> R<()> {
-        self.fpu_wait(bus);
         self.fpu.null = false;
         let list = w >> 10 & 7;
         let store = w & 0x2000 != 0;
@@ -701,7 +851,19 @@ impl<const G: u32> Cpu<G> {
         if n == 0 || mode == 0 && n > 1 || mode == 1 && list != 1 || store && !allowed(op, 0x1ff) {
             return self.no_coprocessor();
         }
-        self.clk(bus, 14 + 4 * n);
+        if Self::M040 {
+            self.fpu_wait(bus);
+            self.pipe.time = pipeline::Time { address: 1 + 3 * n as u8, lead: 2, execute: 3 * n as u8, locked: true };
+        } else {
+            // Table 8-6, without the bus cycles.
+            let total = match (mode, store) {
+                (0 | 1, true) => 33,
+                (0 | 1, false) => 30,
+                // 27 + 6n and 2 for a 68882, less a bus cycle for each.
+                _ => 29 + 3 * n,
+            };
+            self.fpu_time(bus, Clocks { head: 6, tail: 0, total }, 0);
+        }
         let mut place = match mode {
             0 | 1 => None,
             _ => self.fpu_ea(bus, op, 4 * n)?,
@@ -748,7 +910,6 @@ impl<const G: u32> Cpu<G> {
     }
     /// FMOVEM of the data registers.
     fn fmovem<B: Bus32>(&mut self, bus: &mut B, op: u32, w: u32) -> R<()> {
-        self.fpu_wait(bus);
         self.fpu.null = false;
         let store = w & 0x2000 != 0;
         let list = if w & 0x800 != 0 { self.d[w as usize >> 4 & 7] } else { w } & 0xff;
@@ -767,8 +928,14 @@ impl<const G: u32> Cpu<G> {
             },
         };
         let first = a;
-        self.clk(bus, 14 + 16 * n);
-        self.clk4(bus, 2 + 3 * n);
+        if Self::M040 {
+            self.fpu_wait(bus);
+            self.pipe.time =
+                pipeline::Time { address: 14 + 3 * n as u8, lead: 2, execute: 12 + 3 * n as u8, locked: true };
+        } else {
+            let total = if store { 39 + 16 * n } else { 37 + 22 * n } + if w & 0x800 != 0 { 14 } else { 0 };
+            self.fpu_time(bus, Clocks { head: 6, tail: 0, total }, 0);
+        }
         for i in 0..8 {
             // Bit 7 is FP0, except that a predecrement list is reversed. FP0
             // is at the lowest address either way.

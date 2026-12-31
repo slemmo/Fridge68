@@ -6,11 +6,10 @@
 //! that interrupts take, 8 clocks on the 68030 give 3.92 and 5.0, and 3 clocks
 //! on the 68040 give 22.2.
 //!
-//! Motorola's tables give the 68882 56 clocks for FADD and 76 for FMUL between
-//! registers when each needs the result of the one before, and 35 for FADD when
-//! they overlap. The 68040's clocks for addresses are from the MC68040
-//! Designer's Handbook; the wait for a register that was just loaded follows
-//! from its pipeline.
+//! The rest follows from Motorola's manuals. The 68882 overlaps the last clocks
+//! of an instruction with the first of the next: FADD takes 56 clocks, less 17.
+//! On the 68040 an FADD that needs the last result waits for all three stages, 7
+//! clocks, and otherwise for the longest one, 3.
 
 use fridge_cpu::m68030::Cpu;
 use fridge_cpu::{Bus32, BusError};
@@ -65,6 +64,9 @@ fn round<const G: u32>(body: &[u16], loops: bool) -> f64 {
     c.reset(&mut b);
     c.cacr = if G == 40 { 0x8000_8000 } else { 0x101 };
     c.d = [0x7fff_ffff, 3, 5, 7, 9, 11, 13, 0xffff];
+    c.fpu.fp = [fridge_cpu::float80::X::from_i32(1); 8];
+    b.cached_write(0x4000, 4, 0x3fff_0000);
+    b.cached_write(0x4004, 4, 0x8000_0000);
     c.a[0] = 0x4000;
     c.a[1] = 0x5000;
     c.a[2] = 0x2000;
@@ -98,27 +100,34 @@ fn loops() {
         ("lsl.l #1,d2", &[0xe38a], false, 10.0, 5.0),
         ("lsl.l #8,d2", &[0xe18a], false, 10.0, 5.0),
         ("lsl.l d1,d2", &[0xe3aa], false, 12.0, 6.0),
-        ("lea 4(a0),a3", &[0x47e8, 4], false, 10.0, 4.0),
-        ("tst.b (a0); bne not taken", &[0x4a10, 0x6602, 0x4e71], false, 15.0, 15.0),
+        ("lea 4(a0),a3", &[0x47e8, 4], false, 10.0, 5.0),
+        ("tst.b (a0); bne not taken", &[0x4a10, 0x6602, 0x4e71], false, 15.0, 6.0),
         ("btst #3,d2", &[0x0802, 3], false, 10.0, 4.0),
-        ("movem.l (a0),d1-d4", &[0x4cd0, 0x1e], false, 15.0, 9.0),
+        ("movem.l (a0),d1-d4", &[0x4cd0, 0x1e], false, 15.0, 10.0),
         (
             "fadd.x fp0,fp1, one after the other",
             &[0xf200, 0x00a2, 0xf200, 0x00a2, 0xf200, 0x00a2, 0xf200, 0x00a2],
             false,
-            224.0,
-            15.0,
+            156.0,
+            28.0,
         ),
-        ("fadd.x fp0 to fp1-4", &[0xf200, 0x00a2, 0xf200, 0x0122, 0xf200, 0x01a2, 0xf200, 0x0222], false, 140.0, 15.0),
-        ("fmul.x fp0,fp1", &[0xf200, 0x00a3], false, 76.0, 8.0),
-        ("fadd.s (a0),fp1", &[0xf210, 0x44a2], false, 56.0, 6.0),
-        ("fadd.x (a0),fp1", &[0xf210, 0x48a2], false, 56.0, 6.0),
-        ("fmove.x fp1,(a1)", &[0xf211, 0x6880], false, 53.0, 12.0),
+        ("fadd.x fp0 to fp1-4", &[0xf200, 0x00a2, 0xf200, 0x0122, 0xf200, 0x01a2, 0xf200, 0x0222], false, 156.0, 15.0),
+        ("fmul.x fp0,fp1", &[0xf200, 0x00a3], false, 59.0, 9.0),
+        ("fadd.s (a0),fp1", &[0xf210, 0x44a2], false, 39.0, 7.0),
+        ("fadd.x (a0),fp1", &[0xf210, 0x48a2], false, 41.0, 8.0),
+        ("fmove.x fp1,(a1)", &[0xf211, 0x6880], false, 54.0, 13.0),
+        (
+            "fdiv.x fp0,fp1; 9 x move.l",
+            &[0xf200, 0x00a0, 0x2200, 0x2200, 0x2200, 0x2200, 0x2200, 0x2200, 0x2200, 0x2200, 0x2200],
+            false,
+            91.0,
+            41.0,
+        ),
         ("move.l a0,a3; move.l (a3),d1", &[0x2648, 0x2213], false, 11.0, 7.0),
         ("move.l a0,a3; another; move.l (a3),d1", &[0x2648, 0x2400, 0x2213], false, 13.0, 7.0),
         ("lea (a0),a3; move.l (a3),d1", &[0x47d0, 0x2213], false, 12.0, 5.0),
         ("move.l 4(a0),4(a1)", &[0x2368, 4, 4], false, 12.0, 5.0),
-        ("move.l (a0,d1.l),d2", &[0x2430, 0x1800], false, 12.0, 6.0),
+        ("move.l (a0,d1.l),d2", &[0x2430, 0x1800], false, 12.0, 7.0),
         ("swap; ext", &[0x4842, 0x48c2], false, 14.0, 6.0),
     ] {
         assert_eq!((round::<30>(code, own), round::<40>(code, own)), (clocks_030, clocks_040), "{name}");
