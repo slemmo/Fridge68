@@ -319,7 +319,8 @@ impl SeBus {
                 self.e_cycle();
                 let v = self.io.via1(reg, self.now, self.pins_a, write);
                 // PA4 low selects the upper internal drive, which we leave out.
-                self.io.swim.iwm.other_internal = self.io.via1.port_a(self.pins_a) & 0x10 == 0;
+                // The Classic has one drive, and its ROM uses PA4 for the screen.
+                self.io.swim.iwm.other_internal = self.pins_a & 8 != 0 && self.io.via1.port_a(self.pins_a) & 0x10 == 0;
                 self.reschedule();
                 self.pass(1);
                 return v;
