@@ -831,7 +831,8 @@ impl<const G: u32> Cpu<G> {
         }
         let ea = if mode == 3 { Ea::M(self.a[r], self.fcd()) } else { self.ea(bus, op, sz)? };
         let Ea::M(mut a, f) = ea else { unreachable!() };
-        self.clk(bus, if to_regs { 8 } else { 4 });
+        // Beside each read, 2 clocks.
+        self.clk(bus, if to_regs { 8 + 2 * list.count_ones() } else { 4 });
         if !to_regs {
             for i in (0..16).filter(|i| list >> i & 1 != 0) {
                 let v = if i < 8 { self.d[i] } else { self.a[i - 8] };

@@ -7,7 +7,8 @@
 //! on the 68040 give 22.2.
 //!
 //! The rest follows from Motorola's manuals. The 68882 overlaps the last clocks
-//! of an instruction with the first of the next: FADD takes 56 clocks, less 17.
+//! of an instruction with the first of the next: FADD takes 53 clocks, less 14. A
+//! processor that has to wait asks every 10 clocks.
 //! On the 68040 an FADD that needs the last result waits for all three stages, 7
 //! clocks, and otherwise for the longest one, 3.
 
@@ -106,24 +107,24 @@ fn loops() {
         ("lea 4(a0),a3", &[0x47e8, 4], false, 10.0, 5.0),
         ("tst.b (a0); bne not taken", &[0x4a10, 0x6602, 0x4e71], false, 15.0, 6.0),
         ("btst #3,d2", &[0x0802, 3], false, 10.0, 4.0),
-        ("movem.l (a0),d1-d4", &[0x4cd0, 0x1e], false, 15.0, 10.0),
+        ("movem.l (a0),d1-d4", &[0x4cd0, 0x1e], false, 23.0, 10.0),
         (
             "fadd.x fp0,fp1, one after the other",
             &[0xf200, 0x00a2, 0xf200, 0x00a2, 0xf200, 0x00a2, 0xf200, 0x00a2],
             false,
-            156.0,
+            188.0,
             28.0,
         ),
-        ("fadd.x fp0 to fp1-4", &[0xf200, 0x00a2, 0xf200, 0x0122, 0xf200, 0x01a2, 0xf200, 0x0222], false, 156.0, 15.0),
-        ("fmul.x fp0,fp1", &[0xf200, 0x00a3], false, 59.0, 9.0),
-        ("fadd.s (a0),fp1", &[0xf210, 0x44a2], false, 39.0, 7.0),
-        ("fadd.x (a0),fp1", &[0xf210, 0x48a2], false, 41.0, 8.0),
-        ("fmove.x fp1,(a1)", &[0xf211, 0x6880], false, 54.0, 13.0),
+        ("fadd.x fp0 to fp1-4", &[0xf200, 0x00a2, 0xf200, 0x0122, 0xf200, 0x01a2, 0xf200, 0x0222], false, 188.0, 15.0),
+        ("fmul.x fp0,fp1", &[0xf200, 0x00a3], false, 64.0, 9.0),
+        ("fadd.s (a0),fp1", &[0xf210, 0x44a2], false, 43.0, 7.0),
+        ("fadd.x (a0),fp1", &[0xf210, 0x48a2], false, 39.0, 8.0),
+        ("fmove.x fp1,(a1)", &[0xf211, 0x6880], false, 55.0, 13.0),
         (
             "fdiv.x fp0,fp1; 9 x move.l",
             &[0xf200, 0x00a0, 0x2200, 0x2200, 0x2200, 0x2200, 0x2200, 0x2200, 0x2200, 0x2200, 0x2200],
             false,
-            91.0,
+            92.0,
             41.0,
         ),
         ("move.l a0,a3; move.l (a3),d1", &[0x2648, 0x2213], false, 11.0, 7.0),

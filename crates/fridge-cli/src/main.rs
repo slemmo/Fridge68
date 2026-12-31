@@ -47,7 +47,8 @@ IIci or Quadra 605, 700, 800 or 840AV.
                       type=TEXT (_ is a space), clipboard (print it), floppy=FILE (insert into the internal
                       drive), wait=SECONDS, record=SECONDS,NAME (sound),
                       profile=SECONDS,NAME (how often each instruction runs
-                      and its clocks, as a text file)
+                      and its clocks, as a text file), poke=ADDR,BYTES (both
+                      hexadecimal)
   --interactive       after --seconds, take actions from standard input, one on
                       a line, until it ends
   --state             print the machine state at the end
@@ -428,6 +429,14 @@ fn perform(mac: &mut dyn Machine, act: &str, out: &Path, write: bool) {
             let mut n = arg.split(',').filter_map(|h| u32::from_str_radix(h, 16).ok());
             let (at, n) = (n.next().unwrap_or(0), n.next().unwrap_or(16) as usize);
             println!("{at:08x} {:02x?}", &mac.ram_at(at)[..n]);
+        }
+        "poke" => {
+            let bad = || fail("poke=ADDR,BYTES");
+            let (at, hex) = arg.split_once(',').unwrap_or_else(bad);
+            let hex = hex.as_bytes().chunks(2).map(|h| std::str::from_utf8(h).unwrap());
+            let v: Vec<u8> = hex.map(|h| u8::from_str_radix(h, 16).unwrap_or_else(|_| fail("bad bytes"))).collect();
+            let at = u32::from_str_radix(at, 16).unwrap_or_else(|_| fail("bad address"));
+            mac.ram_at_mut(at)[..v.len()].copy_from_slice(&v);
         }
         "state" => println!("{}", mac.describe()),
         "keydown" => mac.key(code(), true),

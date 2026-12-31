@@ -186,7 +186,8 @@ struct Clocks {
     tail: u32,
     total: u32,
 }
-/// Everything from here to `STORE`: MC68881/MC68882 User's Manual, table 8-3.
+/// Everything from here to `STORE`: MC68881/MC68882 User's Manual, table 8-3,
+/// less the 3 clocks of an instruction fetch that is in its heads and totals.
 fn clocks(op: u32, format: Option<u32>) -> Clocks {
     let tail = match op {
         0x01 | 0x03 => 37,
@@ -218,30 +219,30 @@ fn clocks(op: u32, format: Option<u32>) -> Clocks {
     };
     let two = matches!(op, 0x20..=0x28 | 0x38);
     let (head, more, total) = match format {
-        None => (17, 0, 21),
-        Some(0 | 4 | 6) if two => (21, 19, 59),
-        Some(0 | 4 | 6) => (21, 11, 51),
-        Some(1) => (30, 3, 34),
-        Some(5) => (36, 3, 40),
-        Some(2) => (42, 3, 46),
-        _ if two => (13, 792, 874),
-        _ => (13, 794, 876),
+        None => (14, 0, 18),
+        Some(0 | 4 | 6) if two => (18, 19, 56),
+        Some(0 | 4 | 6) => (18, 11, 48),
+        Some(1) => (27, 3, 31),
+        Some(5) => (33, 3, 37),
+        Some(2) => (39, 3, 43),
+        _ if two => (10, 792, 871),
+        _ => (10, 794, 873),
     };
     Clocks { head, tail: tail + more, total: tail + total }
 }
 /// FMOVE to a register. `wait`: it needs the last result.
 fn move_clocks(format: Option<u32>, wait: bool) -> Clocks {
     let (head, tail, total) = match (format, wait) {
-        (None, false) => (21, 0, 21),
-        (None, true) => (10, 0, 21),
-        (Some(0 | 4 | 6), _) => (21, 8, 48),
-        (Some(1), false) => (34, 0, 34),
-        (Some(1), true) => (28, 6, 34),
-        (Some(5), false) => (40, 0, 40),
-        (Some(5), true) => (34, 6, 40),
-        (Some(2), false) => (46, 0, 46),
-        (Some(2), true) => (40, 6, 46),
-        _ => (13, 809, 891),
+        (None, false) => (18, 0, 18),
+        (None, true) => (7, 0, 18),
+        (Some(0 | 4 | 6), _) => (18, 8, 45),
+        (Some(1), false) => (31, 0, 31),
+        (Some(1), true) => (25, 6, 31),
+        (Some(5), false) => (37, 0, 37),
+        (Some(5), true) => (31, 6, 37),
+        (Some(2), false) => (43, 0, 43),
+        (Some(2), true) => (37, 6, 43),
+        _ => (10, 809, 888),
     };
     Clocks { head, tail, total }
 }
@@ -254,8 +255,12 @@ impl<const G: u32> Cpu<G> {
     }
     /// Wait for the end of the calculation.
     fn fpu_wait<B: Bus32>(&mut self, bus: &mut B) {
-        let until = if Self::M040 { self.fpu.unit.empty() } else { self.fpu.busy };
-        self.idle_until(bus, until);
+        if Self::M040 {
+            return self.idle_until(bus, self.fpu.unit.empty());
+        }
+        self.overlap = 0;
+        let wait = self.fpu.busy.saturating_sub(bus.processor_clocks());
+        self.work(bus, (wait as u32).next_multiple_of(10));
     }
     fn idle_until<B: Bus32>(&mut self, bus: &mut B, until: u64) {
         let left = until.saturating_sub(self.instant(bus));
@@ -327,7 +332,8 @@ impl<const G: u32> Cpu<G> {
         let start = self.instant(bus).saturating_sub(bus_time as u64);
         let wait = self.fpu.busy.saturating_sub(start + c.head as u64);
         if wait != 0 {
-            self.work(bus, wait as u32);
+            // The processor asks again every 10 clocks.
+            self.work(bus, (wait as u32).next_multiple_of(10));
         }
         self.clk(bus, c.total.saturating_sub(c.tail + bus_time));
         self.fpu.busy = self.fpu.busy.max(bus.processor_clocks() + c.tail as u64);
@@ -567,6 +573,10 @@ impl<const G: u32> Cpu<G> {
 
     fn fpu_general<B: Bus32>(&mut self, bus: &mut B, op: u32) -> R<()> {
         let w = self.fetch(bus)?;
+        if !Self::M040 {
+            // The coprocessor needs the bus too, so nothing is fetched beside it.
+            self.overlap = 0;
+        }
         match w >> 13 {
             0 | 2 => {
                 self.fpu_ready()?;
@@ -730,6 +740,15 @@ impl<const G: u32> Cpu<G> {
         if op & 0x3f == 0x3c {
             return Ok(None);
         }
+        // Table 8-1, less what `ea` takes: the processor works the address out
+        // when the coprocessor asks for it.
+        let more = match op >> 3 & 7 {
+            2 => 1,
+            3 | 4 => 4,
+            7 if op & 7 == 1 => 2,
+            _ => 0,
+        };
+        self.clk(bus, more);
         match self.ea(bus, op, size)? {
             Ea::M(a, fc) => {
                 self.operand = a;
@@ -828,7 +847,7 @@ impl<const G: u32> Cpu<G> {
         if in_register {
             self.store(bus, Ea::D(op as usize & 7), size, out[0])?;
         } else {
-            let Ea::M(a, fc) = self.ea(bus, op, size)? else { unreachable!() };
+            let Some((a, fc)) = self.fpu_ea(bus, op, size)? else { unreachable!() };
             if size < 4 {
                 self.wr(bus, a, fc, size, out[0])?;
             } else {
@@ -919,6 +938,9 @@ impl<const G: u32> Cpu<G> {
             return self.no_coprocessor();
         }
         let n = list.count_ones();
+        if matches!(mode, 3 | 4) {
+            self.clk(bus, 6);
+        }
         let (mut a, fc) = match mode {
             3 => (self.a[op as usize & 7], self.fcd()),
             4 => (self.a[op as usize & 7].wrapping_sub(12 * n), self.fcd()),
