@@ -1,5 +1,6 @@
 //! A machine running on its own thread, paced to real time.
 
+use fridge_core::cdrom::{self, Cdrom};
 use fridge_core::disk::FileDisk;
 use fridge_core::floppy::Floppy;
 use fridge_core::machine::Picture;
@@ -17,6 +18,9 @@ const AUDIO_LIMIT: usize = 8 * 370;
 /// How much of its time the host may spend on an accelerated Mac.
 const HOST_SHARE: f64 = 0.7;
 const MOST_ACCELERATION: f64 = 256.0;
+/// Seconds that an ejected CD stays in the open drive. A Mac that restarts to
+/// change its settings ejects the disc it is starting from, and needs it again.
+const CD_WAITS: u64 = 10;
 /// The largest picture of any Mac here.
 pub const MAX_WIDTH: usize = 640;
 pub const MAX_HEIGHT: usize = 480;
@@ -29,6 +33,8 @@ pub struct Config {
     pub floppy_drives: usize,
     /// SCSI ID, image, read-only.
     pub hard_disks: Vec<(usize, PathBuf, bool)>,
+    /// SCSI ID of a CD-ROM drive.
+    pub cd: Option<usize>,
     /// Where parameter RAM is kept between runs.
     pub pram: Option<PathBuf>,
     /// Seconds since 1904 in local time.
@@ -64,6 +70,9 @@ pub enum Command {
     },
     /// Take the disk out by force, like a paperclip in the drive.
     Eject(usize),
+    /// Waits like a floppy.
+    InsertCd(PathBuf),
+    EjectCd,
     Quit,
 }
 
@@ -88,6 +97,8 @@ pub struct Status {
     pub halted: u8,
     /// The Mac has switched itself off.
     pub powered_off: u8,
+    /// A disc is waiting for the CD-ROM drive to become free.
+    pub cd_waiting: u8,
     /// How many times as fast as the original the processor runs.
     pub acceleration: f32,
 }
@@ -119,6 +130,7 @@ struct Shared {
     messages: Mutex<VecDeque<String>>,
     /// The image in each drive.
     disks: Mutex<[Option<PathBuf>; 2]>,
+    cd: Mutex<Option<PathBuf>>,
 }
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -142,6 +154,12 @@ impl Session {
             let disk = FileDisk::open(path, *read_only).map_err(|e| format!("{}: {e}", path.display()))?;
             mac.scsi().attach(*id, Box::new(disk));
         }
+        if let Some(id) = config.cd {
+            if id > 6 || mac.scsi().answers(id) {
+                return Err(format!("SCSI ID {id} is not free for the CD-ROM drive"));
+            }
+            mac.scsi().cdroms[id] = Some(Cdrom::new(None));
+        }
         for d in mac.drives().iter_mut().take(config.floppy_drives.max(1)) {
             d.connected = true;
         }
@@ -158,6 +176,9 @@ impl Session {
             receiver,
             floppies: Default::default(),
             queue: Default::default(),
+            cd: config.cd,
+            cd_queue: None,
+            cd_since: None,
             pram: config.pram,
             saved_pram,
             speed: Speed::Exact,
@@ -188,6 +209,9 @@ impl Session {
     }
     pub fn disk(&self, drive: usize) -> Option<PathBuf> {
         lock(&self.shared.disks).get(drive)?.clone()
+    }
+    pub fn cd(&self) -> Option<PathBuf> {
+        lock(&self.shared.cd).clone()
     }
     /// Expand the picture to red, green, blue and opacity bytes if it is newer
     /// than `seen`. Returns its number, width and height.
@@ -245,6 +269,11 @@ struct Worker {
     /// The image file of the disk in each drive.
     floppies: [Option<PathBuf>; 2],
     queue: [VecDeque<(PathBuf, bool)>; 2],
+    /// SCSI ID of the CD-ROM drive, the disc to go in next, and when the Mac
+    /// ejected the one that is there.
+    cd: Option<usize>,
+    cd_queue: Option<PathBuf>,
+    cd_since: Option<u64>,
     pram: Option<PathBuf>,
     saved_pram: [u8; 256],
     speed: Speed,
@@ -344,13 +373,19 @@ impl Worker {
                     }
                 }
                 Command::Eject(_) => {}
+                Command::InsertCd(path) => self.cd_queue = self.cd.map(|_| path),
+                Command::EjectCd => {
+                    self.cd_queue = None;
+                    self.remove_cd();
+                }
                 Command::Quit => {
                     self.quit = true;
                     return;
                 }
             }
-            if self.paused {
+            if self.paused || self.mac.frames() == 0 {
                 self.change_disks();
+                self.change_cd();
             }
         }
     }
@@ -387,6 +422,7 @@ impl Worker {
                 a.ring.drain(..drop);
             }
         }
+        self.change_cd();
         for d in 0..2 {
             if let Some(disk) = self.mac.drives()[d].ejected.take() {
                 self.ejected(d, disk);
@@ -415,6 +451,37 @@ impl Worker {
                 Err(e) => self.say(e),
             }
         }
+    }
+    fn change_cd(&mut self) {
+        let now = self.mac.now();
+        let wait = CD_WAITS * self.mac.clock_hz();
+        let Some(drive) = self.cd.and_then(|id| self.mac.scsi().cdroms[id].as_mut()) else { return };
+        if drive.ejected {
+            let since = *self.cd_since.get_or_insert(now);
+            if self.cd_queue.is_some() || now - since > wait {
+                self.remove_cd();
+            }
+            return;
+        }
+        self.cd_since = None;
+        if drive.has_disc() {
+            return;
+        }
+        let Some(path) = self.cd_queue.take() else { return };
+        match cdrom::open(&path) {
+            Ok(d) => {
+                drive.insert(d);
+                *lock(&self.shared.cd) = Some(path);
+            }
+            Err(e) => self.say(format!("{}: {e}", path.display())),
+        }
+    }
+    fn remove_cd(&mut self) {
+        if let Some(drive) = self.cd.and_then(|id| self.mac.scsi().cdroms[id].as_mut()) {
+            drive.remove();
+        }
+        self.cd_since = None;
+        *lock(&self.shared.cd) = None;
     }
     fn ejected(&mut self, d: usize, mut disk: Floppy) {
         lock(&self.shared.disks)[d] = None;
@@ -476,6 +543,7 @@ impl Worker {
         s.hd_activity = self.mac.scsi().activity;
         s.paused = self.paused as u8;
         s.halted = self.mac.halted() as u8;
+        s.cd_waiting = self.cd_queue.is_some() as u8;
         s.powered_off = self.mac.powered_off() as u8;
         s.acceleration = self.acceleration as f32;
     }

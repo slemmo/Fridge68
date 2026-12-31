@@ -11,6 +11,7 @@ struct SettingsView: View {
         case memory = "ROM and memory"
         case floppies = "Floppy drives"
         case hardDisks = "Hard drives"
+        case cd = "CD-ROM drive"
         case display = "Display"
         case sound = "Sound"
         case input = "Keyboard and mouse"
@@ -25,6 +26,7 @@ struct SettingsView: View {
             case .memory: "memorychip"
             case .floppies: "opticaldiscdrive"
             case .hardDisks: "internaldrive"
+            case .cd: "opticaldisc"
             case .display: "display"
             case .sound: "speaker.wave.2"
             case .input: "keyboard"
@@ -33,7 +35,7 @@ struct SettingsView: View {
     }
     private static let groups: [(String, [Page])] = [
         ("Settings", [.about, .machine, .configurations]),
-        ("Hardware", [.cpu, .memory, .floppies, .hardDisks]),
+        ("Hardware", [.cpu, .memory, .floppies, .hardDisks, .cd]),
         ("Host", [.display, .sound, .input]),
     ]
 
@@ -87,6 +89,7 @@ struct SettingsView: View {
         case .memory: MemoryPage(emulator: emulator)
         case .floppies: FloppyPage(emulator: emulator)
         case .hardDisks: HardDiskPage(emulator: emulator)
+        case .cd: CDPage(emulator: emulator)
         case .display: DisplayPage(c: $emulator.configuration)
         case .sound: SoundPage(c: $emulator.configuration)
         case .input: InputPage(c: $emulator.configuration)
@@ -196,7 +199,7 @@ private struct AboutPage: View {
         Page {
             Text("Fridge68").font(.largeTitle.bold())
             Text("A 68k Macintosh emulator, written from scratch.")
-            Note("This version emulates the Macintosh Plus, SE/30 and IIci. You need your own ROM and system disks.")
+            Note("This version emulates Macs from the Plus to the Quadra 840AV. You need your own ROM and system disks.")
             Link("github.com/slemmo/Fridge68", destination: URL(string: "https://github.com/slemmo/Fridge68")!)
         }
     }
@@ -215,8 +218,7 @@ private struct MachinePage: View {
                 LabeledContent("Processor", value: emulator.configuration.mac.processor)
                 LabeledContent("Screen", value: emulator.configuration.mac.display)
                 Note(
-                    "Choosing a model picks its ROM too, if it is in the same folder as a ROM you used before. "
-                        + "More models are planned, up to the Quadra 840AV.")
+                    "Choosing a model picks its ROM too, if it is in the same folder as a ROM you used before.")
             }
             Section {
                 ROMRows(emulator: emulator)
@@ -389,7 +391,10 @@ private struct HardDiskPage: View {
                         if let url = Panels.create("Macintosh HD.img", bytes: bytes, emulator: emulator) { add(url) }
                     }
                 }
-                Note("Initialize a new disk with Apple HD SC Setup, which is on the System 6 disk Utilities 1.")
+                Note(
+                    emulator.configuration.mac.quadra
+                        ? "Initialize a new disk with Drive Setup, which is on the Mac OS 8.1 CD in Utilities."
+                        : "Initialize a new disk with Apple HD SC Setup, which is on the System 6 disk Utilities 1.")
             }
             .disabled(emulator.configuration.freeSCSIID == nil)
         }
@@ -430,6 +435,42 @@ private struct HardDiskPage: View {
         guard let i = emulator.configuration.hardDisks.firstIndex(where: { $0.id == disk.id }) else { return }
         edit(&emulator.configuration.hardDisks[i])
         emulator.configuration.hardDisks.sort { $0.scsiID < $1.scsiID }
+    }
+}
+
+private struct CDPage: View {
+    @ObservedObject var emulator: Emulator
+
+    var body: some View {
+        Page {
+            Section {
+                Toggle("CD-ROM drive", isOn: Binding(
+                    get: { emulator.configuration.hasCD }, set: { emulator.configuration.cdDrive = $0 }))
+                if emulator.configuration.hasCD {
+                    FileRow(
+                        title: "Disc at startup", path: emulator.configuration.cd ?? "",
+                        choose: { emulator.configuration.cd = $0.path },
+                        clear: { emulator.configuration.cd = nil })
+                }
+            }
+            if emulator.running?.hasCD == true {
+                Section {
+                    HStack {
+                        Text("In the drive now")
+                        Spacer()
+                        Text(emulator.cd.map { ($0 as NSString).lastPathComponent } ?? "Empty")
+                            .foregroundStyle(.secondary)
+                        Button("Insert…") {
+                            if let url = Panels.open() { emulator.insertCD(url) }
+                        }
+                        Button("Force eject") { emulator.ejectCD() }.disabled(emulator.cd == nil)
+                    }
+                }
+            }
+            Note("Works with images of data discs, such as .iso, .toast and .bin files. Music tracks do not play yet.")
+            Note("If a disc is in the drive, eject it in the Mac first. The next disc waits until then.")
+            Note("The Quadras start from a system CD by themselves. The Mac needs a CD-ROM driver for other discs.")
+        }
     }
 }
 

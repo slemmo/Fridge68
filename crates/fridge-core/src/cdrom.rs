@@ -1,7 +1,48 @@
 //! An AppleCD 300i: a Sony CDU-8003A on the SCSI bus, for discs with one data
 //! track. The disc image holds only the data, 2048 bytes for each sector.
 
-use crate::disk::Disk;
+use crate::disk::{Disk, FileDisk};
+use std::io::{Read, Seek, SeekFrom};
+
+/// Open a disc image: the data alone, or raw sectors of 2352 bytes (.bin), of
+/// which the first track must be data.
+pub fn open(path: &std::path::Path) -> std::io::Result<Box<dyn Disk>> {
+    let mut file = std::fs::File::open(path)?;
+    let mut start = [0; 16];
+    let n = file.read(&mut start)?;
+    if n == 16 && start[..12] == SYNC {
+        let sectors = (file.metadata()?.len() / RAW) as u32;
+        // Mode 2 has 8 more bytes before the data.
+        return Ok(Box::new(RawDisc { file, sectors, skip: if start[15] == 2 { 24 } else { 16 } }));
+    }
+    Ok(Box::new(FileDisk::open(path, true)?))
+}
+const RAW: u64 = 2352;
+const SYNC: [u8; 12] = [0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0];
+struct RawDisc {
+    file: std::fs::File,
+    sectors: u32,
+    skip: u64,
+}
+impl Disk for RawDisc {
+    fn blocks(&self) -> u32 {
+        self.sectors * 4
+    }
+    fn read(&mut self, block: u32, out: &mut [u8]) -> std::io::Result<()> {
+        for (i, o) in out.chunks_exact_mut(512).enumerate() {
+            let b = block as u64 + i as u64;
+            self.file.seek(SeekFrom::Start(b / 4 * RAW + self.skip + b % 4 * 512))?;
+            self.file.read_exact(o)?;
+        }
+        Ok(())
+    }
+    fn write(&mut self, _: u32, _: &[u8]) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::PermissionDenied.into())
+    }
+    fn read_only(&self) -> bool {
+        true
+    }
+}
 
 /// What a drive does with a command.
 pub enum Answer {
@@ -299,6 +340,28 @@ mod tests {
         assert_eq!(sent(d.command(&[0x08, 0, 0, 13, 1, 0])), [13; 512]);
         assert!(matches!(d.command(&[0x08, 0, 1, 0x90, 1, 0]), Answer::Error));
         assert_eq!(sent(d.command(&[3, 0, 0, 0, 18, 0]))[12], 0x21);
+    }
+
+    #[test]
+    fn raw_sectors() {
+        let path = std::env::temp_dir().join(format!("fridge68-raw-{}", std::process::id()));
+        for (mode, skip) in [(1, 16), (2, 24)] {
+            let mut image = vec![];
+            for s in 0..3u8 {
+                let mut d = vec![0xee; 2352];
+                d[..12].copy_from_slice(&SYNC);
+                d[15] = mode;
+                (0..2048).for_each(|i| d[skip + i] = s * 4 + (i / 512) as u8);
+                image.extend(d);
+            }
+            std::fs::write(&path, image).unwrap();
+            let mut d = open(&path).unwrap();
+            let mut out = [0; 5 * 512];
+            d.read(3, &mut out).unwrap();
+            assert_eq!(d.blocks(), 12);
+            assert!(out.chunks(512).enumerate().all(|(i, b)| b.iter().all(|v| *v == i as u8 + 3)));
+        }
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

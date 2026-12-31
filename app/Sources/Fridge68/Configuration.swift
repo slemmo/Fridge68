@@ -35,6 +35,9 @@ struct Configuration: Codable, Equatable {
     var floppyDrives = 1
     var floppies = [Floppy(), Floppy()]
     var hardDisks: [HardDisk] = []
+    /// Missing in files from before there was a CD-ROM drive.
+    var cdDrive: Bool?
+    var cd: String?
     var speed = MachineSpeed.exact
     var scaling = Scaling.whole
     var volume = 0.7
@@ -53,9 +56,17 @@ struct Configuration: Codable, Equatable {
         floppyDrives = min(floppyDrives, new.maxFloppyDrives)
     }
 
-    /// The lowest SCSI ID that is not taken. 7 is the Mac itself.
+    /// Unless the user has chosen, only the Quadras have one.
+    var hasCD: Bool { cdDrive ?? mac.quadra }
+    /// Apple's CD-ROM drives use 3. Another one if a hard disk has it.
+    var cdSCSIID: Int? {
+        guard hasCD else { return nil }
+        return [3, 6, 5, 4, 2, 1, 0].first { id in !hardDisks.contains { $0.scsiID == id } }
+    }
+    /// A SCSI ID for a new hard disk. 7 is the Mac itself.
     var freeSCSIID: Int? {
-        (0...6).first { id in !hardDisks.contains { $0.scsiID == id } }
+        guard hardDisks.count < (hasCD ? 6 : 7) else { return nil }
+        return [0, 1, 2, 4, 5, 6, 3].first { id in !hardDisks.contains { $0.scsiID == id } }
     }
 }
 

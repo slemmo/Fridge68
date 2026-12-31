@@ -39,6 +39,7 @@ typedef struct {
     size_t hard_disk_count;
     const char *pram;             // file for parameter RAM, or NULL
     uint32_t clock;               // seconds since 1904, local time
+    int32_t cd_id;                // SCSI ID of a CD-ROM drive, or -1 for none
 } FridgeConfig;
 
 typedef struct {
@@ -52,6 +53,7 @@ typedef struct {
     FridgeDriveStatus drives[2];
     uint8_t paused, halted;
     uint8_t powered_off;          // the Mac has switched itself off
+    uint8_t cd_waiting;           // a disc waits for the CD-ROM drive
     float acceleration;           // how many times as fast the processor runs
 } FridgeStatus;
 
@@ -77,6 +79,9 @@ void fridge_speed(FridgeSession *, uint32_t speed);
 // Queues the disk if the drive is occupied.
 void fridge_insert(FridgeSession *, uint32_t drive, const char *path, bool read_only);
 void fridge_eject(FridgeSession *, uint32_t drive);
+// A disc image for the CD-ROM drive: one data track, 2048 bytes for each sector.
+void fridge_insert_cd(FridgeSession *, const char *path);
+void fridge_eject_cd(FridgeSession *);
 
 // Copy the picture if it is newer than `seen`: red, green, blue and opacity bytes
 // for each pixel, rows without gaps. `pixels` has room for the largest picture.
@@ -87,6 +92,8 @@ void fridge_audio(FridgeSession *, int16_t *samples, size_t count);
 FridgeStatus fridge_status(FridgeSession *);
 // Path of the image in a drive. False if the drive is empty.
 bool fridge_disk(FridgeSession *, uint32_t drive, char *path, size_t size);
+// The same for the CD-ROM drive.
+bool fridge_cd(FridgeSession *, char *path, size_t size);
 // The next message for the user. False if there is none.
 bool fridge_message(FridgeSession *, char *text, size_t size);
 
