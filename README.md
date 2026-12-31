@@ -70,7 +70,9 @@ folders are only changed with `--write`.
 This needs macOS 13 or later, Rust, and Xcode or its command line tools. Choose
 your ROM and a startup floppy or hard disk, then Start. The
 Mac's pointer follows yours. F12 opens the settings, where you can also let a
-click capture the mouse, as some games need.
+click capture the mouse, as some games need. Text that you copy in the Mac
+is on your own clipboard too, and Control-Command-V types your clipboard in the
+Mac, whatever keyboard layout it has.
 
 If the compiler reports a redefinition of `SwiftBridging`, an old file is left in
 the command line tools. Reinstall them.

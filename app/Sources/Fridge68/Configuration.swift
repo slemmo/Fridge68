@@ -73,8 +73,12 @@ struct Configuration: Codable, Equatable {
     var mouseSpeed = 1.0
     /// Hold on to the mouse after a click. Missing in older files.
     var captureMouse: Bool?
+    /// Leave this computer's clipboard alone. Missing in older files.
+    var ownClipboard: Bool?
 
     var mac: MacModel { model ?? .plus }
+    /// Text copied in the Mac goes to the clipboard of this computer.
+    var sharesClipboard: Bool { !(ownClipboard ?? false) }
     /// The Mac's pointer goes where the host's is, and the mouse stays free.
     var freeMouse: Bool { !(captureMouse ?? false) }
 

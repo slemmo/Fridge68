@@ -166,6 +166,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if let url = Panels.open() { emulator.insertCD(url) }
     }
     @objc func ejectCD(_ sender: Any?) { emulator.ejectCD() }
+    @objc func typeClipboard(_ sender: Any?) { emulator.typeClipboard() }
     @objc func copyScreen(_ sender: Any?) {
         guard let image = screen.snapshot()?.representation(using: .png, properties: [:]) else { return }
         NSPasteboard.general.clearContents()
@@ -190,7 +191,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         let on = emulator.session != nil
         switch item.action {
-        case #selector(resetMac), #selector(interruptMac), #selector(copyScreen), #selector(saveScreen): return on
+        case #selector(resetMac), #selector(interruptMac), #selector(copyScreen), #selector(saveScreen), #selector(typeClipboard): return on
         case #selector(pauseMac):
             item.title = emulator.paused ? "Resume" : "Pause"
             return on
@@ -242,6 +243,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             standard("Copy", #selector(NSText.copy(_:)), "c"),
             standard("Paste", #selector(NSText.paste(_:)), "v"),
             standard("Select All", #selector(NSText.selectAll(_:)), "a"),
+            .separator(),
+            own("Type the Clipboard in the Mac", #selector(typeClipboard), "v"),
         ])
         _ = menu("Machine", [
             own("Pause", #selector(pauseMac), "p"),

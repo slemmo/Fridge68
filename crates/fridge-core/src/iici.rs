@@ -390,6 +390,9 @@ impl Machine for MacIici {
     fn ram(&self) -> &[u8] {
         &self.bus.ram
     }
+    fn undisturbed(&self) -> bool {
+        self.cpu.sr() & 0x700 == 0
+    }
     fn ram_at_mut(&mut self, addr: u32) -> &mut [u8] {
         self.cpu.forget_data();
         let p = self.cpu.peek_translation(&mut self.bus, addr);

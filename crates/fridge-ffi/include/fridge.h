@@ -95,6 +95,12 @@ void fridge_mouse(FridgeSession *, int32_t dx, int32_t dy);
 // Put the pointer at a place on the main screen instead. Works with Mac OS, and
 // does nothing before it runs.
 void fridge_point(FridgeSession *, int32_t x, int32_t y);
+// Type text into Mac OS. It is in Mac OS Roman, with a carriage return after each
+// line. Pressing a key ends it early.
+void fridge_type(FridgeSession *, const uint8_t *text, size_t size);
+// The text that was last copied in Mac OS, in the same form. Returns its number,
+// 0 if there is none, and copies it if the number is not `seen`.
+uint64_t fridge_clipboard(FridgeSession *, uint64_t seen, uint8_t *text, size_t room, size_t *size);
 void fridge_button(FridgeSession *, bool down);
 void fridge_reset(FridgeSession *);
 void fridge_interrupt(FridgeSession *, bool down);

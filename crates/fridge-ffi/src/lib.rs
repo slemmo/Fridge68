@@ -100,6 +100,24 @@ pub unsafe extern "C" fn fridge_point(s: *mut Session, x: i32, y: i32) {
     (*s).send(Command::Point(x.clamp(0, 0x7fff) as i16, y.clamp(0, 0x7fff) as i16));
 }
 #[no_mangle]
+pub unsafe extern "C" fn fridge_type(s: *mut Session, text: *const u8, size: usize) {
+    (*s).send(Command::Type(std::slice::from_raw_parts(text, size).to_vec()));
+}
+#[no_mangle]
+pub unsafe extern "C" fn fridge_clipboard(
+    s: *mut Session,
+    seen: u64,
+    text: *mut u8,
+    room: usize,
+    size: *mut usize,
+) -> u64 {
+    let (n, t) = (*s).clipboard(seen);
+    let t = t.unwrap_or_default();
+    *size = t.len().min(room);
+    text.copy_from_nonoverlapping(t.as_ptr(), *size);
+    n
+}
+#[no_mangle]
 pub unsafe extern "C" fn fridge_button(s: *mut Session, down: bool) {
     (*s).send(Command::Button(down));
 }

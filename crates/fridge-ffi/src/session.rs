@@ -74,6 +74,8 @@ pub enum Command {
     Button(bool),
     /// Put the pointer at a place on the screen.
     Point(i16, i16),
+    /// Text in Mac OS Roman to type into Mac OS. A key press ends it early.
+    Type(Vec<u8>),
     Reset,
     /// The programmer's interrupt switch.
     Interrupt(bool),
@@ -152,6 +154,8 @@ struct Shared {
     /// The image in each drive.
     disks: Mutex<[Option<PathBuf>; 2]>,
     cd: Mutex<Option<PathBuf>>,
+    /// The last text copied in Mac OS, and how many there were.
+    clipboard: Mutex<(u64, Vec<u8>)>,
 }
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -220,6 +224,9 @@ impl Session {
             paused: false,
             quit: false,
             test_video: None,
+            typing: VecDeque::new(),
+            scrap: None,
+            news: false,
         };
         let thread = std::thread::Builder::new()
             .name("fridge68".into())
@@ -247,6 +254,12 @@ impl Session {
     }
     pub fn cd(&self) -> Option<PathBuf> {
         lock(&self.shared.cd).clone()
+    }
+    /// The number of the last text copied in Mac OS, with the text if that is
+    /// not `seen`.
+    pub fn clipboard(&self, seen: u64) -> (u64, Option<Vec<u8>>) {
+        let c = lock(&self.shared.clipboard);
+        (c.0, (c.0 != seen).then(|| c.1.clone()))
     }
     /// Expand the picture to red, green, blue and opacity bytes if it is newer
     /// than `seen`. Returns its number, width and height.
@@ -319,6 +332,11 @@ struct Worker {
     quit: bool,
     /// The number of the next test picture.
     test_video: Option<u64>,
+    /// Text that is still to be typed.
+    typing: VecDeque<u8>,
+    /// The number of its clipboard, and if something was copied since.
+    scrap: Option<u16>,
+    news: bool,
 }
 
 impl Worker {
@@ -389,12 +407,22 @@ impl Worker {
                 Err(TryRecvError::Disconnected) => Command::Quit,
             };
             match c {
-                Command::Key(code, down) => self.mac.key(code, down),
+                Command::Key(code, down) => {
+                    let modifier = matches!(code, 0x36..=0x3f);
+                    if down && !modifier {
+                        self.typing.clear();
+                    }
+                    self.mac.key(code, down);
+                }
                 Command::ReleaseKeys => self.mac.release_input(),
                 Command::Mouse(x, y) => self.mac.move_mouse(x, y),
                 Command::Button(down) => self.mac.set_button(down),
                 Command::Point(x, y) => _ = self.mac.point(x, y),
-                Command::Reset => self.mac.reset(),
+                Command::Type(text) => self.typing.extend(text.into_iter().filter(|c| *c != 0)),
+                Command::Reset => {
+                    self.typing.clear();
+                    self.mac.reset();
+                }
                 Command::Interrupt(down) => self.mac.interrupt(down),
                 Command::Pause(p) => self.paused = p,
                 Command::Speed(s) => {
@@ -456,6 +484,18 @@ impl Worker {
         self.mac.set_pace((pace::EXACT as f64 / self.acceleration) as u32);
     }
 
+    /// Pass on what was copied in Mac OS. The text it starts with, from the last
+    /// time, is not news.
+    fn look_at_clipboard(&mut self) {
+        let Some((count, text)) = self.mac.clipboard() else { return };
+        self.news |= self.scrap.replace(count).is_some_and(|c| c != count);
+        let Some(text) = text.filter(|t| self.news && !t.is_empty()) else { return };
+        self.news = false;
+        let mut c = lock(&self.shared.clipboard);
+        if c.1 != text {
+            *c = (c.0 + 1, text);
+        }
+    }
     fn after_frame(&mut self) {
         let sound = std::mem::take(self.mac.audio());
         if self.speed != Speed::Unlimited {
@@ -472,6 +512,13 @@ impl Worker {
         if let Some(n) = &mut self.test_video {
             self.mac.set_video(Some(test_picture(*n)));
             *n += 1;
+        }
+        if !self.typing.is_empty() {
+            let n = self.mac.type_text(self.typing.make_contiguous());
+            self.typing.drain(..n);
+        }
+        if self.mac.frames() % 16 == 0 {
+            self.look_at_clipboard();
         }
         self.change_cd();
         for d in 0..2 {
@@ -696,6 +743,51 @@ mod tests {
     }
 
     /// Needs a ROM and a System 6 floppy: FRIDGE_ROM, FRIDGE_FLOPPY.
+    /// Needs a hard disk with System 6 whose Finder window shows nothing but the
+    /// System Folder. Works on a copy.
+    #[test]
+    #[ignore]
+    fn text_goes_in_and_out() {
+        let d = dir("text");
+        let disk = d.join("hd.img");
+        std::fs::copy(std::env::var("FRIDGE_HD").unwrap(), &disk).unwrap();
+        let s = Session::start(Config {
+            rom: std::env::var("FRIDGE_ROM").unwrap().into(),
+            ram_kb: 4096,
+            hard_disks: vec![(0, disk, false)],
+            clock: 3_000_000_000,
+            ..Default::default()
+        })
+        .unwrap();
+        let wait = |ms| std::thread::sleep(Duration::from_millis(ms));
+        let command = |key| {
+            for (k, down) in [(0x37, true), (key, true), (key, false), (0x37, false)] {
+                s.send(Command::Key(k, down));
+                wait(50);
+            }
+        };
+        s.send(Command::Speed(Speed::Unlimited));
+        wait(4000);
+        s.send(Command::Speed(Speed::Exact));
+        assert_eq!(s.clipboard(0).0, 0);
+        command(0x1f); // Open
+        wait(8000);
+        command(0x2d); // New Folder
+        wait(5000);
+        s.send(Command::Type(b"\x9a@\xbf~".to_vec()));
+        wait(1500);
+        for (x, down) in [(33, false), (33, true), (45, true), (70, true), (70, false)] {
+            s.send(Command::Point(x, 129));
+            wait(100);
+            s.send(Command::Button(down));
+            wait(100);
+        }
+        command(0x08); // Copy
+        wait(1500);
+        assert_eq!(s.clipboard(0), (1, Some(b"\x9a@\xbf~".to_vec())));
+        assert_eq!(s.clipboard(1), (1, None));
+    }
+
     #[test]
     #[ignore]
     fn runs_at_the_right_speed() {

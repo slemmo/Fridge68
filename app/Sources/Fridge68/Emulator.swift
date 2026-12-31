@@ -1,3 +1,4 @@
+import AppKit
 import AVFoundation
 import CFridge
 import Foundation
@@ -115,6 +116,9 @@ final class Emulator: ObservableObject {
     var switchedOff: () -> Void = {}
 
     private var timer: Timer?
+    /// The number of the last text that was copied in the Mac.
+    private var copied: UInt64 = 0
+    private var copy = [UInt8](repeating: 0, count: 1 << 20)
     private var videoFeed: VideoFeed?
     private var videoPort: VideoPort?
 
@@ -170,6 +174,27 @@ final class Emulator: ObservableObject {
         disks = [nil, nil]
         cd = nil
         hardDiskLight = false
+        copied = 0
+    }
+
+    /// Types the text on this computer's clipboard in the Mac.
+    func typeClipboard() {
+        guard let h = session?.handle, let text = NSPasteboard.general.string(forType: .string) else { return }
+        let lines = text.replacingOccurrences(of: "\r\n", with: "\r").replacingOccurrences(of: "\n", with: "\r")
+        guard let roman = lines.precomposedStringWithCanonicalMapping
+            .data(using: .macOSRoman, allowLossyConversion: true), !roman.isEmpty
+        else { return }
+        [UInt8](roman).withUnsafeBufferPointer { fridge_type(h, $0.baseAddress, $0.count) }
+    }
+    /// Puts text that was copied in the Mac on this computer's clipboard.
+    private func shareClipboard(_ h: OpaquePointer) {
+        var size = 0
+        let new = copy.withUnsafeMutableBufferPointer { fridge_clipboard(h, copied, $0.baseAddress, $0.count, &size) }
+        guard new != copied else { return }
+        copied = new
+        guard configuration.sharesClipboard, let text = String(bytes: copy[..<size], encoding: .macOSRoman) else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text.replacingOccurrences(of: "\r", with: "\n"), forType: .string)
     }
 
     private func poll() {
@@ -185,6 +210,7 @@ final class Emulator: ObservableObject {
         if names != disks { disks = names }
         let (loaded, disc) = text { fridge_cd(h, $0, $1) }
         if cd != (loaded ? disc : nil) { cd = loaded ? disc : nil }
+        shareClipboard(h)
         if error == nil {
             let (any, message) = text { fridge_message(h, $0, $1) }
             if any { error = message }

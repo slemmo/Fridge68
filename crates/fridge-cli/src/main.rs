@@ -38,7 +38,8 @@ IIci or Quadra 605, 700, 800 or 840AV.
   --wav FILE          save the sound
   --do T:ACTION       at T seconds: shot=NAME, move=DX,DY, click, down, up,
                       key=CODE, keydown=CODE, keyup=CODE (Mac key codes),
-                      to=X,Y (mouse), point=X,Y, floppy=FILE (insert into the internal
+                      to=X,Y (mouse), point=X,Y,
+                      type=TEXT (_ is a space), clipboard (print it), floppy=FILE (insert into the internal
                       drive), wait=SECONDS, record=SECONDS,NAME (sound)
   --interactive       after --seconds, take actions from standard input, one on
                       a line, until it ends
@@ -329,6 +330,19 @@ fn perform(mac: &mut dyn Machine, act: &str, out: &Path, write: bool) {
             println!("point {}", mac.point(n(x), n(y)));
             wait(mac, 3);
         }
+        "type" => {
+            let mut text = arg.replace('_', " ").into_bytes();
+            for _ in 0..600 {
+                let n = mac.type_text(&text);
+                text.drain(..n);
+                wait(mac, 1);
+            }
+            println!("{} characters left", text.len());
+        }
+        "clipboard" => println!(
+            "clipboard {:?}",
+            mac.clipboard().map(|(n, t)| (n, t.map(|t| String::from_utf8_lossy(&t).into_owned())))
+        ),
         "wait" => {
             let s = arg.parse::<f64>().unwrap_or_else(|_| fail(format!("bad number {arg}")));
             let until = mac.now() + (s * mac.clock_hz() as f64) as u64;

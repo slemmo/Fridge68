@@ -595,6 +595,9 @@ private struct InputPage: View {
                 }
                 LabeledContent("Release the mouse", value: "Control-Option")
             }
+            Toggle("Put text that is copied in the Mac on this computer's clipboard", isOn: Binding(
+                get: { c.sharesClipboard }, set: { c.ownClipboard = !$0 }))
+            LabeledContent("Type this computer's clipboard in the Mac", value: "Control-Command-V")
             LabeledContent("Open settings", value: "F12")
             Note("While the Mac's window is in front, every key goes to the Mac, including Command shortcuts. Fridge68's own shortcuts there use Control and Command together.")
         }

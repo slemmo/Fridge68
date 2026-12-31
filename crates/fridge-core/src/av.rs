@@ -294,6 +294,9 @@ impl Machine for MacAv {
     fn ram(&self) -> &[u8] {
         &self.bus.ram
     }
+    fn undisturbed(&self) -> bool {
+        self.cpu.sr() & 0x700 == 0
+    }
     fn ram_at_mut(&mut self, addr: u32) -> &mut [u8] {
         let p = self.cpu.peek_translation(&mut self.bus, addr);
         let i = p.and_then(|p| self.bus.ram_index(p)).unwrap_or(0);

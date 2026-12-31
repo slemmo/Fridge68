@@ -235,8 +235,12 @@ impl Machine for MacPlus {
     fn ram(&self) -> &[u8] {
         &self.bus.ram
     }
+    fn undisturbed(&self) -> bool {
+        self.cpu.sr() & 0x700 == 0
+    }
     fn ram_at_mut(&mut self, addr: u32) -> &mut [u8] {
-        &mut self.bus.ram[addr as usize..]
+        let i = (addr as usize).min(self.bus.ram.len());
+        &mut self.bus.ram[i..]
     }
     fn pc(&self) -> u32 {
         self.cpu.instruction_address()
