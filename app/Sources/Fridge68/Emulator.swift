@@ -121,6 +121,7 @@ final class Emulator: ObservableObject {
     private var copy = [UInt8](repeating: 0, count: 1 << 20)
     private var videoFeed: VideoFeed?
     private var videoPort: VideoPort?
+    private var microphone: MicrophoneFeed?
 
     init() { identifyROM() }
 
@@ -151,6 +152,7 @@ final class Emulator: ObservableObject {
             session = s
             running = configuration
             connectVideo()
+            connectMicrophone()
             ConfigurationStore.saveLastUsed(configuration)
         } catch {
             self.error = error.localizedDescription
@@ -167,6 +169,7 @@ final class Emulator: ObservableObject {
         timer?.invalidate()
         timer = nil
         disconnectVideo() // before the session goes
+        disconnectMicrophone()
         session = nil
         running = nil
         paused = false
@@ -260,6 +263,7 @@ final class Emulator: ObservableObject {
         if old.volume != configuration.volume { s.setVolume(configuration.volume) }
         if old.videoSource != configuration.videoSource || old.movie != configuration.movie
             || old.camera != configuration.camera { connectVideo() }
+        if old.usesMicrophone != configuration.usesMicrophone { connectMicrophone() }
         if old.speed != configuration.speed { fridge_speed(s.handle, UInt32(configuration.speed.rawValue)) }
     }
 
@@ -282,6 +286,16 @@ final class Emulator: ObservableObject {
     private func disconnectVideo() {
         videoPort?.close()
         (videoPort, videoFeed) = (nil, nil)
+    }
+
+    private func connectMicrophone() {
+        disconnectMicrophone()
+        guard let s = session, running?.mac.soundInput == true, configuration.usesMicrophone else { return }
+        microphone = MicrophoneFeed(s) { [weak self] in self?.error = $0 }
+    }
+    private func disconnectMicrophone() {
+        microphone?.close()
+        microphone = nil
     }
 
     func reset() { if let s = session { fridge_reset(s.handle) } }

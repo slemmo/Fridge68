@@ -118,7 +118,11 @@ void fridge_eject_cd(FridgeSession *);
 // sides if `fill`, or else gets black bars. NULL pulls the plug. Copies the
 // pixels, and may be called from any thread.
 void fridge_video(FridgeSession *, const uint8_t *pixels, uint32_t width, uint32_t height, size_t row_bytes, bool fill);
-// A moving test picture instead.
+// Sound for the sound input of the Quadra 840AV: 48000 samples in a second, one
+// channel. The first call plugs it in, and NULL pulls the plug. Copies the
+// samples, and may be called from any thread.
+void fridge_sound_in(FridgeSession *, const int16_t *samples, size_t count);
+// A moving test picture instead of fridge_video.
 void fridge_test_video(FridgeSession *);
 
 // Copy the picture if it is newer than `seen`: red, green, blue and opacity bytes

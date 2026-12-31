@@ -8,8 +8,6 @@
 //! The DSP3210 signal processor shares the memory with the main processor. It
 //! runs in short bursts, which the two cannot tell from running at once: they
 //! only talk through memory and interrupts.
-//!
-//! Missing so far: sound input.
 
 use crate::card::Card;
 use crate::civic::Civic;
@@ -28,6 +26,7 @@ use crate::screen::Monitor;
 use crate::scsi::Scsi;
 use crate::scsi96::Scsi96;
 use crate::se30::{get, put};
+use crate::sound_in::SoundIn;
 use crate::video_in::Frame;
 use fridge_cpu::dsp3210::{Dsp3210, DspBus};
 use fridge_cpu::{Bus32, BusError, M68040};
@@ -287,6 +286,9 @@ impl Machine for MacAv {
         let video = self.bus.io.helper.as_mut().and_then(|h| h.manager().video.as_mut());
         video.map(|v| v.frame = frame).is_some()
     }
+    fn sound_in(&mut self) -> Option<&mut SoundIn> {
+        Some(&mut self.bus.psc.microphone)
+    }
     fn ethernet(&mut self) -> Option<&mut Cable> {
         Some(&mut self.bus.mace.cable)
     }
@@ -439,10 +441,16 @@ impl AvBus {
                     self.packets(at);
                 }
                 EV_CODEC => {
-                    let (rom, ram, map) = (&self.rom, &self.ram, &self.map);
-                    self.psc.event(|a| match a >> 28 {
-                        4 => get(rom, a as usize & (ROM_SIZE - 4), 4),
-                        _ => place(map, a & !3).map_or(0, |i| get(ram, i, 4)),
+                    let (rom, ram, map) = (&self.rom, &mut self.ram, &self.map);
+                    self.psc.event(|a, new| match (a >> 28, place(map, a & !3)) {
+                        (4, _) => get(rom, a as usize & (ROM_SIZE - 4), 4),
+                        (_, None) => 0,
+                        (_, Some(i)) => {
+                            if let Some(v) = new {
+                                ram[i..i + 4].copy_from_slice(&v.to_be_bytes());
+                            }
+                            get(ram, i, 4)
+                        }
                     });
                     if std::mem::take(&mut self.psc.tick) && !self.dsp.in_reset {
                         self.dsp_run(at);
@@ -950,7 +958,10 @@ impl Bus32 for AvBus {
         self.io.no_sound_chip();
         self.scsi96.reset();
         self.civic.reset();
+        // What is plugged in stays plugged in.
+        let microphone = std::mem::take(&mut self.psc.microphone);
         self.psc = Psc::new(HZ);
+        self.psc.microphone = microphone;
         self.dsp.reset(true);
         self.mace.reset();
         self.floppy = NewAge::new();

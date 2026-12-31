@@ -94,7 +94,9 @@ pub enum Command {
     EjectCd,
     /// The next picture for the video input, or None to pull the plug.
     Video(Option<VideoFrame>),
-    /// A moving test picture for it.
+    /// What the microphone hears, or None to pull the plug.
+    SoundIn(Option<Vec<i16>>),
+    /// A moving test picture for the video input.
     TestVideo,
     Quit,
 }
@@ -448,6 +450,15 @@ impl Worker {
                 Command::Video(frame) => {
                     self.test_video = None;
                     self.mac.set_video(frame);
+                }
+                Command::SoundIn(sound) => {
+                    if let Some(s) = self.mac.sound_in() {
+                        s.connected = sound.is_some();
+                        match sound {
+                            Some(new) => s.push(&new),
+                            None => s.unplug(),
+                        }
+                    }
                 }
                 Command::TestVideo => self.test_video = Some(0),
                 Command::Quit => {

@@ -5,6 +5,7 @@ use crate::iwm::Drive;
 use crate::rtc::Rtc;
 use crate::screen::Monitor;
 use crate::scsi::Scsi;
+use crate::sound_in::SoundIn;
 use crate::video_in::Frame;
 
 /// A finished picture. Pixels are packed from the top bit down.
@@ -276,6 +277,11 @@ pub trait Machine: Send {
     /// None pulls the plug.
     fn set_video(&mut self, _: Option<Frame>) -> bool {
         false
+    }
+
+    /// Its sound input, if this one has one.
+    fn sound_in(&mut self) -> Option<&mut SoundIn> {
+        None
     }
 
     fn drives(&mut self) -> &mut [Drive; 2];

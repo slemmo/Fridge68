@@ -64,6 +64,8 @@ struct Configuration: Codable, Equatable {
     var monitor: MacMonitor?
     /// Missing in files from before there was video input.
     var video: VideoSource?
+    /// Connect this computer's microphone to the sound input.
+    var microphone: Bool?
     var movie: String?
     /// The camera's identifier. Nil is the one macOS prefers.
     var camera: String?
@@ -97,6 +99,7 @@ struct Configuration: Codable, Equatable {
     var hasCD: Bool { cdDrive ?? mac.quadra }
     /// Unless the user has chosen, a Mac with an Ethernet port is connected.
     var hasNetwork: Bool { mac.ethernet && network ?? true }
+    var usesMicrophone: Bool { mac.soundInput && microphone ?? false }
     var videoSource: VideoSource { mac.videoInput ? video ?? .none : .none }
     /// The monitor on the Macs with a choice.
     var connected: MacMonitor {

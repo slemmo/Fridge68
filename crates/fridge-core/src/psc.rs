@@ -4,6 +4,8 @@
 //! In most of its registers the top bit of a write says if the other bits that
 //! are 1 get set or cleared.
 
+use crate::sound_in::SoundIn;
+
 /// Sources on level 3.
 const ETHERNET: u8 = 1;
 /// Sources on level 5, both from the signal processor.
@@ -78,7 +80,8 @@ fn change(old: &mut u16, v: u16, mask: u16) {
     }
 }
 
-/// The sound engine plays two halves of a buffer in turn, over and over.
+/// The sound engine plays the two halves of a buffer in turn, over and over, and
+/// fills another one the same way. The addresses are those of input and output.
 #[derive(Default)]
 struct Sound {
     control: u16,
@@ -101,6 +104,7 @@ pub struct Psc {
     enabled: [u8; 4],
     channels: [Channel; 7],
     sound: Sound,
+    pub microphone: SoundIn,
     /// A sound frame is over: interrupt for the second VIA.
     pub sound_frame: bool,
     /// The signal processor: reset, permission for the next bit to reset it,
@@ -121,6 +125,7 @@ impl Psc {
             enabled: [0; 4],
             channels: Default::default(),
             sound: Sound::default(),
+            microphone: SoundIn::default(),
             sound_frame: false,
             dsp: 3,
             message: false,
@@ -185,7 +190,7 @@ impl Psc {
             0x134..=0x167 if a & 11 == 0 => 0,
             0x130..=0x167 if a & 15 == 4 => self.enabled[(a >> 4 & 15) - 3],
             0x200..=0x203 => of_word(self.sound.control),
-            0x208..=0x20b => of_long(CODEC_VALID),
+            0x208..=0x20b => of_long(CODEC_VALID | if self.microphone.connected { MICROPHONE } else { 0 }),
             0x204..=0x207 => of_long(self.sound.codec),
             0x20c..=0x20f => of_long(self.sound.offset << 6),
             0x210..=0x217 => of_long(self.sound.base[a >> 2 & 1]),
@@ -309,12 +314,23 @@ impl Psc {
             s.since + (s.count + 1) * self.clock_hz / self.rate()
         };
     }
-    /// One sample is due. `read` gets left and right from an address.
-    pub fn event(&mut self, read: impl Fn(u32) -> u32) {
+    /// One sample is due. `memory` reads left and right from an address, or
+    /// writes them there.
+    pub fn event(&mut self, mut memory: impl FnMut(u32, Option<u32>) -> u32) {
+        let rate = self.rate() as u32;
         let s = &mut self.sound;
+        if s.control & 0x80 != 0 {
+            let v = self.microphone.next(rate) as i32;
+            let side = |up: u32| (v as i64 * AMPLIFIED[(up & 15) as usize] >> 16).clamp(-0x8000, 0x7fff) as u16 as u32;
+            // A converter is never quite silent, and Apple's speech recognition
+            // is said to divide by the level.
+            let noise = (s.count as u32).wrapping_mul(0x9e37_79b9) >> 15 & 0x1_0001;
+            let word = (side(s.codec >> 16) << 16 | side(s.codec >> 12)) ^ noise;
+            memory(s.playing[0].wrapping_add(4 * s.offset), Some(word));
+        }
         let mut v = 0;
         if s.control & 0x100 != 0 {
-            let word = read(s.playing[1].wrapping_add(4 * s.offset));
+            let word = memory(s.playing[1].wrapping_add(4 * s.offset), None);
             if s.codec & 0x40_0000 == 0 {
                 let side = |half: u32, down: u32| (half as u16 as i16 as i32 * GAIN[(down & 15) as usize]) >> 16;
                 v = (side(word >> 16, s.codec >> 8) + side(word, s.codec >> 4)) / 2;
@@ -347,8 +363,17 @@ impl Psc {
     }
 }
 
-/// Status of the codec: its input works, and nothing is plugged in.
+/// Status of the codec: its input works.
 const CODEC_VALID: u32 = 0x40_0000;
+/// The pins that tell of a microphone.
+const MICROPHONE: u32 = 5;
+
+/// Steps of 1.5 dB up, times 65536, for a microphone that needs the 7.5 dB that
+/// Mac OS sets to be as loud as the host's.
+const AMPLIFIED: [i64; 16] = [
+    27636, 32846, 39037, 46396, 55142, 65536, 77890, 92572, 110022, 130761, 155410, 184705, 219523, 260904, 310085,
+    368536,
+];
 
 /// Steps of 1.5 dB down, times 65536.
 const GAIN: [i32; 16] =

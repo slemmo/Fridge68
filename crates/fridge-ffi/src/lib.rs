@@ -182,6 +182,12 @@ pub unsafe extern "C" fn fridge_test_video(s: *mut Session) {
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn fridge_sound_in(s: *mut Session, samples: *const i16, count: usize) {
+    let sound = (!samples.is_null()).then(|| std::slice::from_raw_parts(samples, count).to_vec());
+    (*s).send(Command::SoundIn(sound));
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn fridge_frame(
     s: *mut Session,
     seen: u64,

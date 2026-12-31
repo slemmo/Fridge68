@@ -7,6 +7,7 @@ use fridge_core::floppy::Floppy;
 use fridge_core::folder::{self, FolderDisk};
 use fridge_core::machine::{Machine, Picture};
 use fridge_core::screen::Monitor;
+use fridge_core::sound_in;
 use fridge_core::video_in::test_picture;
 use fridge_core::Model;
 use std::path::{Path, PathBuf};
@@ -27,6 +28,8 @@ IIci or Quadra 605, 700, 800 or 840AV.
   --cd FILE           disc in a CD-ROM drive, with SCSI ID 3
   --monitor N         0 multiple scan, 1 13-inch, 2 12-inch, 3 16-inch, 4 19-inch,
                       5 21-inch, 6 portrait
+  --test-sound        a tone of 440 Hz, and 660 Hz every other half second, at
+                      the sound input (Quadra 840AV)
   --test-video        a moving test picture at the video socket (Quadra 840AV)
   --card              our own graphics card in a slot, with up to 2560 x 1440, in
                       place of the built-in video (IIci, IIsi, Quadras)
@@ -66,7 +69,7 @@ fn main() {
     let mut args = std::env::args().skip(1);
     let (mut rom, mut ram, mut seconds) = (None, 4.0f64, 30.0f64);
     let (mut floppies, mut disks, mut cds, mut actions) = (vec![], vec![], vec![], vec![]);
-    let (mut interactive, mut network, mut card, mut test_video) = (false, false, false, false);
+    let (mut interactive, mut network, mut card, mut test_video, mut test_sound) = (false, false, false, false, false);
     let mut monitor = Monitor::default();
     let (mut write, mut state, mut trace, mut wav) = (false, false, 0usize, None);
     let mut peeks = vec![];
@@ -100,6 +103,7 @@ fn main() {
             "--network" => network = true,
             "--card" => card = true,
             "--test-video" => test_video = true,
+            "--test-sound" => test_sound = true,
             "--monitor" => {
                 let v = val().parse::<usize>().ok();
                 monitor = *v.and_then(|v| Monitor::ALL.get(v)).unwrap_or_else(|| fail("monitors are 0 to 6"));
@@ -126,6 +130,12 @@ fn main() {
         fail("this Mac has no video input");
     }
     TEST_VIDEO.set(test_video);
+    if test_sound {
+        match mac.sound_in() {
+            Some(s) => s.connected = true,
+            None => fail("this Mac has no sound input"),
+        }
+    }
     if card && !mac.install_card() {
         fail("this Mac has no slot for the graphics card");
     }
@@ -272,7 +282,18 @@ thread_local! {
     static TEST_VIDEO: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 fn run_frame(mac: &mut dyn Machine) {
+    let before = mac.now();
     mac.run_frame();
+    let (now, hz) = (mac.now(), mac.clock_hz());
+    if let Some(s) = mac.sound_in().filter(|s| s.connected) {
+        let at = |clock: u64| clock * sound_in::RATE as u64 / hz;
+        let tone = |i: u64| {
+            let t = i as f64 / sound_in::RATE as f64;
+            let pitch = if (t * 2.0) as u64 % 2 == 0 { 440.0 } else { 660.0 };
+            ((t * pitch * std::f64::consts::TAU).sin() * 8000.0) as i16
+        };
+        s.push(&(at(before)..at(now)).map(tone).collect::<Vec<_>>());
+    }
     if TEST_VIDEO.get() && mac.frames() % 2 == 0 {
         mac.set_video(Some(test_picture(mac.frames() / 2)));
     }

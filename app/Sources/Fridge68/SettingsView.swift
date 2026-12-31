@@ -570,6 +570,11 @@ private struct SoundPage: View {
         Page {
             Slider(value: $c.volume, in: 0...1) { Text("Volume") }
             Note("This comes on top of the volume in the Mac's own Control Panel.")
+            if c.mac.soundInput {
+                Toggle("Connect this computer's microphone", isOn: Binding(
+                    get: { c.usesMicrophone }, set: { c.microphone = $0 }))
+                Note("Programs that record sound, such as SimpleText, can then use it.")
+            }
         }
     }
 }

@@ -39,6 +39,7 @@ pub mod se30;
 pub mod sonic;
 pub mod swim;
 pub mod via;
+pub mod sound_in;
 pub mod video_in;
 
 pub use av::MacAv;

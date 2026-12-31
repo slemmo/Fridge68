@@ -54,6 +54,7 @@ enum MacModel: UInt32, Codable, CaseIterable, Identifiable {
     var ethernet: Bool { quadra && self != .quadra605 }
     /// Takes in video from outside.
     var videoInput: Bool { self == .quadra840av }
+    var soundInput: Bool { self == .quadra840av }
     /// The built-in video of the IIci and IIsi has one size only, but they have
     /// a slot for our graphics card.
     var monitors: [MacMonitor] {

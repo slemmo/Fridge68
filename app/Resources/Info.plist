@@ -15,5 +15,6 @@
     <key>NSLocalNetworkUsageDescription</key><string>The emulated Mac wants to reach a device on your network.</string>
     <key>NSCameraUsageDescription</key><string>The camera is connected to the video input of the emulated Mac.</string>
     <key>NSHighResolutionCapable</key><true/>
+    <key>NSMicrophoneUsageDescription</key><string>The microphone is connected to the sound input of the emulated Mac.</string>
 </dict>
 </plist>
