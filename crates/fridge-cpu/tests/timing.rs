@@ -1,0 +1,103 @@
+//! How many clocks loops take, once they are in the instruction cache.
+//!
+//! The first loop is the one that Linux times at its start (BogoMIPS), so there
+//! are numbers of real machines for it, collected in the BogoMips mini-Howto:
+//! 3.80 on an SE/30, 4.88 on a IIsi and 22.11 on a Quadra 950. Without the time
+//! that interrupts take, 8 clocks on the 68030 give 3.92 and 5.0, and 3 clocks
+//! on the 68040 give 22.2.
+
+use fridge_cpu::m68030::Cpu;
+use fridge_cpu::{Bus32, BusError};
+
+struct Ram(Vec<u8>, u64);
+impl Bus32 for Ram {
+    fn read(&mut self, a: u32, n: u32, _: u8) -> Result<u32, BusError> {
+        self.1 += 3;
+        Ok(self.cached_read(a, n))
+    }
+    fn write(&mut self, a: u32, n: u32, _: u8, v: u32) -> Result<(), BusError> {
+        self.1 += 3;
+        self.cached_write(a, n, v);
+        Ok(())
+    }
+    fn cached_read(&mut self, a: u32, n: u32) -> u32 {
+        (0..n).fold(0, |v, i| v << 8 | self.0[(a + i) as usize & 0xffff] as u32)
+    }
+    fn cached_write(&mut self, a: u32, n: u32, v: u32) {
+        for i in 0..n {
+            self.0[(a + i) as usize & 0xffff] = (v >> (8 * (n - 1 - i))) as u8;
+        }
+    }
+    fn cacheable(&self, _: u32) -> bool {
+        true
+    }
+    fn idle(&mut self, clocks: u32) {
+        self.1 += clocks as u64;
+    }
+    fn now(&self) -> u64 {
+        self.1
+    }
+    fn ipl(&mut self) -> u8 {
+        0
+    }
+}
+
+/// Clocks for one round of `body` and a DBRA, or of `body` alone if it loops.
+fn round<const G: u32>(body: &[u16], loops: bool) -> f64 {
+    let mut b = Ram(vec![0; 0x10000], 0);
+    b.cached_write(0, 4, 0x8000);
+    b.cached_write(4, 4, 0x1000);
+    let mut code = body.to_vec();
+    if !loops {
+        code.extend([0x51cf, (-2 * body.len() as i32 - 2) as u16]); // dbra d7
+    }
+    for (i, w) in code.iter().enumerate() {
+        b.cached_write(0x1000 + 2 * i as u32, 2, *w as u32);
+    }
+    b.cached_write(0x2000, 2, 0x4e75); // rts
+    let mut c = Cpu::<G>::new();
+    c.reset(&mut b);
+    c.cacr = if G == 40 { 0x8000_8000 } else { 0x101 };
+    c.d = [0x7fff_ffff, 3, 5, 7, 9, 11, 13, 0xffff];
+    c.a[0] = 0x4000;
+    c.a[1] = 0x5000;
+    c.a[2] = 0x2000;
+    let mut starts = Vec::new();
+    while starts.len() < 80 {
+        if c.pc == 0x1000 {
+            starts.push(b.1);
+            c.a[0] = 0x4000;
+            c.a[1] = 0x5000;
+        }
+        c.step(&mut b);
+    }
+    (starts[79] - starts[15]) as f64 / 64.0
+}
+
+#[test]
+fn loops() {
+    for (name, code, own, clocks_030, clocks_040) in [
+        ("subq.l d0; bne (BogoMIPS)", &[0x5380u16, 0x66fc][..], true, 8.0, 3.0),
+        ("dbra", &[], false, 6.0, 3.0),
+        ("move.l d0,d1", &[0x2200], false, 8.0, 4.0),
+        ("4 x move.l d0,d1", &[0x2200, 0x2200, 0x2200, 0x2200], false, 14.0, 7.0),
+        ("add.l d1,d2 x4", &[0xd481, 0xd481, 0xd481, 0xd481], false, 14.0, 7.0),
+        ("move.l (a0),d1", &[0x2210], false, 9.0, 4.0),
+        ("move.l (a0)+,(a1)+", &[0x22d8], false, 12.0, 4.0),
+        ("move.l d0,(a1)", &[0x2280], false, 9.0, 4.0),
+        ("jsr (a2) + rts", &[0x4e92], false, 22.0, 11.0),
+        ("mulu.w d1,d2", &[0xc4c1], false, 34.0, 19.0),
+        ("muls.w d1,d2", &[0xc5c1], false, 34.0, 19.0),
+        ("divu.w d1,d3", &[0x7607, 0x86c1], false, 52.0, 31.0),
+        ("lsl.l #1,d2", &[0xe38a], false, 10.0, 5.0),
+        ("lsl.l #8,d2", &[0xe18a], false, 10.0, 5.0),
+        ("lsl.l d1,d2", &[0xe3aa], false, 12.0, 6.0),
+        ("lea 4(a0),a3", &[0x47e8, 4], false, 10.0, 4.0),
+        ("tst.b (a0); bne not taken", &[0x4a10, 0x6602, 0x4e71], false, 15.0, 15.0),
+        ("btst #3,d2", &[0x0802, 3], false, 10.0, 4.0),
+        ("movem.l (a0),d1-d4", &[0x4cd0, 0x1e], false, 15.0, 9.0),
+        ("swap; ext", &[0x4842, 0x48c2], false, 14.0, 5.0),
+    ] {
+        assert_eq!((round::<30>(code, own), round::<40>(code, own)), (clocks_030, clocks_040), "{name}");
+    }
+}
