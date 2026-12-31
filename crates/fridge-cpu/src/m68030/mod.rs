@@ -572,6 +572,9 @@ impl<const G: u32> Cpu<G> {
         let bad = Fault { addr: a, fc: f, size: 2, write: false, locked: false, fetch: true, atc: false, data: 0 };
         let Ok((p, ci)) = self.translate(bus, a, f, false) else { return self.fault(bad) };
         let before = bus.now();
+        // Words that follow are fetched beside earlier work. After a jump there is
+        // nothing to do until the first one has come.
+        let jumped = self.hold_addr == NOWHERE;
         let (i, w) = ((a >> 4 & 15) as usize, a >> 2 & 3);
         let tag = a & !0xff | self.s as u32;
         let fill = fill && !ci && bus.cacheable(p);
@@ -580,12 +583,12 @@ impl<const G: u32> Cpu<G> {
                 self.icache[i] = Line { tag, valid: 15, data };
                 self.hold = data[w as usize];
                 self.hold_addr = a & !3;
-                self.overlap = (bus.now() - before) as u32;
+                self.overlap = (bus.now() - before) as u32 / (1 + jumped as u32);
                 return Ok(());
             }
         }
         let Ok(v) = bus.read(p & !3, 4, f) else { return self.fault(bad) };
-        self.overlap = (bus.now() - before) as u32;
+        self.overlap = if jumped { 0 } else { (bus.now() - before) as u32 };
         if fill {
             let l = &mut self.icache[i];
             if l.tag != tag {

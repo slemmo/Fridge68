@@ -49,6 +49,9 @@ impl Bus32 for Ram {
 
 /// Clocks for one round of `body` and a DBRA, or of `body` alone if it loops.
 fn round<const G: u32>(body: &[u16], loops: bool) -> f64 {
+    round_with::<G>(body, loops, if G == 40 { 0x8000_8000 } else { 0x101 })
+}
+fn round_with<const G: u32>(body: &[u16], loops: bool, cacr: u32) -> f64 {
     let mut b = Ram(vec![0; 0x10000], 0);
     b.cached_write(0, 4, 0x8000);
     b.cached_write(4, 4, 0x1000);
@@ -62,7 +65,7 @@ fn round<const G: u32>(body: &[u16], loops: bool) -> f64 {
     b.cached_write(0x2000, 2, 0x4e75); // rts
     let mut c = Cpu::<G>::new();
     c.reset(&mut b);
-    c.cacr = if G == 40 { 0x8000_8000 } else { 0x101 };
+    c.cacr = cacr;
     c.d = [0x7fff_ffff, 3, 5, 7, 9, 11, 13, 0xffff];
     c.fpu.fp = [fridge_cpu::float80::X::from_i32(1); 8];
     b.cached_write(0x4000, 4, 0x3fff_0000);
@@ -93,7 +96,7 @@ fn loops() {
         ("move.l (a0),d1", &[0x2210], false, 9.0, 4.0),
         ("move.l (a0)+,(a1)+", &[0x22d8], false, 12.0, 5.0),
         ("move.l d0,(a1)", &[0x2280], false, 9.0, 4.0),
-        ("jsr (a2) + rts", &[0x4e92], false, 22.0, 11.0),
+        ("jsr (a2) + rts", &[0x4e92], false, 25.0, 11.0),
         ("mulu.w d1,d2", &[0xc4c1], false, 34.0, 17.0),
         ("muls.w d1,d2", &[0xc5c1], false, 34.0, 19.0),
         ("divu.w d1,d3", &[0x7607, 0x86c1], false, 52.0, 31.0),
@@ -132,4 +135,14 @@ fn loops() {
     ] {
         assert_eq!((round::<30>(code, own), round::<40>(code, own)), (clocks_030, clocks_040), "{name}");
     }
+}
+
+/// Without the cache. A jump waits for the bus; straight code is fetched beside
+/// the work.
+#[test]
+fn outside_the_cache() {
+    let time = |body: &[u16]| round_with::<30>(body, false, 0);
+    assert_eq!(time(&[]), 9.0);
+    assert_eq!(time(&[0x2200, 0x2200, 0x2200, 0x2200]), 17.0);
+    assert_eq!(time(&[0x6002, 0x4e71, 0x6002, 0x4e71]), 27.0);
 }
