@@ -11,6 +11,13 @@ pub trait Disk: Send {
     fn read_only(&self) -> bool {
         false
     }
+    /// Called about once a second, and with `last` when the machine stops, to
+    /// save what is not saved yet. Returns messages for the user.
+    fn sync(&mut self, _last: bool) -> Vec<String> {
+        vec![]
+    }
+    /// The Mac has let go of the disk and wants to see its current contents.
+    fn reload(&mut self) {}
 }
 
 pub struct FileDisk {

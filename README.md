@@ -14,7 +14,8 @@ Quadra 605, 700, 800 and 840AV up to the desktop of the Mac OS 8.1 CD.
 - **Mac Plus**: video, sound, VIA, clock, keyboard, mouse, 800K floppy and SCSI.
   ROM versions 1 to 3 read and write floppies and hard disks through their own
   drivers. System 6.0.8 starts from a floppy, and
-  Apple's tools format a blank hard disk and install it there. Speed follows the
+  Apple's tools format a blank hard disk and install it there. A folder on the
+  host can be a hard disk too. Speed follows the
   documented clocks and has not been compared with a real Mac.
 
 - **SE, SE FDHD and Classic**: as the Plus, with ADB, and 1.44 MB floppies on the
@@ -45,8 +46,8 @@ Rust, and the ROM of a Mac Plus (128 KB), SE, SE FDHD or SE/30 (256 KB), Classic
     cargo build --release
     target/release/fridge68 --rom plus.rom --floppy system.dsk --seconds 60 --do 59:shot=desktop
 
-That saves `desktop.png`. Run it with `--help` for the other options. Disk images are only changed with
-`--write`.
+That saves `desktop.png`. Run it with `--help` for the other options. Disk images and
+folders are only changed with `--write`.
 
 ## The app
 
@@ -59,6 +60,26 @@ the Mac the mouse, Control-Option to get it back, and F12 for the settings.
 
 If the compiler reports a redefinition of `SwiftBridging`, an old file is left in
 the command line tools. Reinstall them.
+
+## Folders as hard disks
+
+`--folder ID=DIR`, or **Add a folder** on the app's Hard drives page, shows a
+folder as a hard disk. The disk carries our own Mac driver, so nothing needs to
+be installed in the Mac. It is an HFS disk made up from the folder:
+
+- What the Mac changes is copied to the folder a second or two after it is done.
+  Resource forks and Finder information are kept the way macOS keeps them.
+- What the Mac deletes goes to the host's Trash when the Mac empties its own.
+  The command line tool has no Trash and deletes for good.
+- New files on the host appear after you drag the disk's icon to the Mac's
+  Trash. The disk comes back by itself.
+- If a file has changed on both sides, both versions are kept.
+- The folder can hold up to 2 GB and 30,000 files. Hidden files and links are
+  left out, and long names are shortened on the Mac only. The Mac cannot start up
+  from it.
+
+`crates/fridge-core/src/folder` has the code. After a change to `driver.s`, run
+`build-driver.sh` there.
 
 ## Layout
 
@@ -77,6 +98,7 @@ the command line tools. Reinstall them.
     cargo test --release
     scripts/rom-disk-test.sh plus.rom
     scripts/system6-test.sh plus.rom floppy-folder out-folder
+    scripts/folder-test.sh rom system-6-hard-disk.img out-folder
     scripts/c-interface-test.sh plus.rom system-floppy.img hard-disk.img
 
-The last three need a ROM or Apple disks, so they do not run in CI.
+The last four need a ROM or Apple disks, so they do not run in CI.

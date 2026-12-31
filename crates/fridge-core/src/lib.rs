@@ -11,6 +11,7 @@ pub mod disk;
 pub mod easc;
 pub mod egret;
 pub mod floppy;
+pub mod folder;
 pub mod gcr;
 pub mod iici;
 pub mod io;

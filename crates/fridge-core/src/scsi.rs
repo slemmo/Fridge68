@@ -391,9 +391,15 @@ impl Scsi {
         let Some(t) = &mut self.targets[self.target] else { return self.bus_free() };
         let blocks = t.disk.blocks();
         match c[0] {
-            // Test unit ready, rezero, reassign, seek, start/stop, diagnostics,
-            // prevent removal, seek(10), verify
-            0x00 | 0x01 | 0x0b | 0x1b | 0x1d | 0x1e | 0x2b | 0x2f => self.good(),
+            0x1b => {
+                if c[4] & 3 == 3 {
+                    t.disk.reload();
+                }
+                self.good();
+            }
+            // Test unit ready, rezero, reassign, seek, diagnostics, prevent
+            // removal, seek(10), verify
+            0x00 | 0x01 | 0x0b | 0x1d | 0x1e | 0x2b | 0x2f => self.good(),
             0x04 => self.good(), // FORMAT UNIT: the image is already "formatted"
             0x03 => {
                 let mut d = vec![0; 18];

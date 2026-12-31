@@ -2,8 +2,9 @@
 //! and keyboard and saves screenshots, which makes boots testable anywhere.
 
 use fridge_core::cdrom::{self, Cdrom};
-use fridge_core::disk::FileDisk;
+use fridge_core::disk::{Disk, FileDisk};
 use fridge_core::floppy::Floppy;
+use fridge_core::folder::{self, FolderDisk};
 use fridge_core::machine::{Machine, Picture};
 use fridge_core::Model;
 use std::path::{Path, PathBuf};
@@ -20,8 +21,10 @@ IIci or Quadra 605, 700, 800 or 840AV.
   --accelerate N      processor N times as fast; everything else as usual
   --floppy FILE       disk in the internal drive (repeat for the external one)
   --hd ID=FILE        SCSI hard disk image, opened read-only unless --write
+  --folder ID=DIR     a folder as a SCSI hard disk, read-only unless --write
   --cd FILE           disc in a CD-ROM drive, with SCSI ID 3
-  --write             let the Mac change the disk image files
+  --write             let the Mac change the disk image files and folders. What
+                      it deletes from a folder is gone for good
   --seconds N         emulated time to run (default 30)
   --out DIR           where screenshots go (default .)
   --wav FILE          save the sound
@@ -66,11 +69,11 @@ fn main() {
             "--rom" => rom = Some(val()),
             "--ram" => ram = val().parse().unwrap_or_else(|_| fail("bad --ram")),
             "--floppy" => floppies.push(val()),
-            "--hd" => {
+            "--hd" | "--folder" => {
                 let v = val();
-                let (id, f) = v.split_once('=').unwrap_or_else(|| fail("--hd wants ID=FILE"));
+                let (id, f) = v.split_once('=').unwrap_or_else(|| fail(format!("{a} wants ID=PATH")));
                 let id = id.parse::<usize>().ok().filter(|&i| i < 7).unwrap_or_else(|| fail("SCSI IDs are 0 to 6"));
-                disks.push((id, f.to_string()));
+                disks.push((id, f.to_string(), a == "--folder"));
             }
             "--cd" => cds.push(val()),
             "--accelerate" => accelerate = val().parse().unwrap_or_else(|_| fail("bad --accelerate")),
@@ -108,9 +111,15 @@ fn main() {
         mac.drives()[i].disk = Some(open_floppy(f, write));
     }
     floppies.resize(2, String::new());
-    for (id, f) in &disks {
-        let d = FileDisk::open(Path::new(f), !write).unwrap_or_else(|e| fail(format!("{f}: {e}")));
-        mac.scsi().attach(*id, Box::new(d));
+    for (id, f, folder) in &disks {
+        let path = Path::new(f);
+        let d: Box<dyn Disk> = if *folder {
+            let options = folder::Options { read_only: !write, ..Default::default() };
+            Box::new(FolderDisk::open(path, options).unwrap_or_else(|e| fail(e)))
+        } else {
+            Box::new(FileDisk::open(path, !write).unwrap_or_else(|e| fail(format!("{f}: {e}"))))
+        };
+        mac.scsi().attach(*id, d);
     }
 
     for f in &cds {
@@ -162,6 +171,9 @@ fn main() {
             eprintln!("[{:.2}s] the Mac has switched itself off", mac.now() as f64 / clock_hz as f64);
             break;
         }
+        if mac.frames() % 60 == 0 {
+            sync(mac, false);
+        }
         for d in 0..2 {
             if let Some(disk) = mac.drives()[d].ejected.take() {
                 save_floppy(&floppies[d], disk);
@@ -178,6 +190,7 @@ fn main() {
             println!("[{:.2}s] {line}", mac.now() as f64 / clock_hz as f64);
         }
     }
+    sync(mac, true);
     let seconds = mac.now() as f64 / clock_hz as f64;
     let took = started.elapsed().as_secs_f64();
     eprintln!(
@@ -204,6 +217,16 @@ fn main() {
     for (i, f) in floppies.iter().enumerate() {
         if let Some(d) = mac.drives()[i].disk.take() {
             save_floppy(f, d);
+        }
+    }
+}
+
+/// Save changes to the hard disks, and pass on what they have to say.
+fn sync(mac: &mut dyn Machine, last: bool) {
+    let time = mac.now() as f64 / mac.clock_hz() as f64;
+    for t in mac.scsi().targets.iter_mut().flatten() {
+        for m in t.disk.sync(last) {
+            eprintln!("[{time:.2}s] {m}");
         }
     }
 }
@@ -261,6 +284,9 @@ fn perform(mac: &mut dyn Machine, act: &str, out: &Path, write: bool) {
             while mac.now() < until && !mac.powered_off() {
                 mac.run_frame();
                 mac.audio().clear();
+                if mac.frames() % 60 == 0 {
+                    sync(mac, false);
+                }
             }
         }
         "down" | "up" => mac.set_button(name == "down"),
