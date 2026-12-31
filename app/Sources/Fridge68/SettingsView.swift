@@ -578,17 +578,25 @@ private struct InputPage: View {
     @Binding var c: Configuration
     var body: some View {
         Page {
-            Slider(value: $c.mouseSpeed, in: 0.25...4) {
-                Text("Mouse speed")
-            } minimumValueLabel: {
-                Text("Slow")
-            } maximumValueLabel: {
-                Text("Fast")
+            Picker("Mouse", selection: Binding(get: { c.freeMouse }, set: { c.captureMouse = !$0 })) {
+                Text("Moves freely in and out of the Mac's screen").tag(true)
+                Text("Is captured by a click in the Mac's screen").tag(false)
             }
-            LabeledContent("Capture the mouse", value: "Click in the Mac's screen")
-            LabeledContent("Release the mouse", value: "Control-Option")
+            .pickerStyle(.radioGroup)
+            if c.freeMouse {
+                Note("The Mac's pointer goes where yours is. Some games read the mouse in a way of their own, and need a captured mouse.")
+            } else {
+                Slider(value: $c.mouseSpeed, in: 0.25...4) {
+                    Text("Mouse speed")
+                } minimumValueLabel: {
+                    Text("Slow")
+                } maximumValueLabel: {
+                    Text("Fast")
+                }
+                LabeledContent("Release the mouse", value: "Control-Option")
+            }
             LabeledContent("Open settings", value: "F12")
-            Note("While the mouse is captured, every key goes to the Mac, including Command shortcuts.")
+            Note("While the Mac's window is in front, every key goes to the Mac, including Command shortcuts. Fridge68's own shortcuts there use Control and Command together.")
         }
     }
 }

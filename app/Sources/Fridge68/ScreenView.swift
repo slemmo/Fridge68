@@ -16,6 +16,10 @@ final class ScreenView: MTKView, MTKViewDelegate {
 
     private var monitor: Any?
     private(set) var captured = false
+    /// The button went down in the Mac's screen, with the mouse free.
+    private var pressed = false
+    /// Where the picture is in this view, as the cursor was last set for it.
+    private var place = NSRect.zero
     /// Mouse movement below one count.
     private var rest = CGPoint.zero
     var captureChanged: (Bool) -> Void = { _ in }
@@ -114,6 +118,15 @@ final class ScreenView: MTKView, MTKViewDelegate {
         if emulator.configuration.scaling == .whole && scale >= 1 { scale = scale.rounded(.down) }
         var size = SIMD2<Float>(
             Float(w * scale / max(drawableSize.width, 1)), Float(h * scale / max(drawableSize.height, 1)))
+        let points = bounds.width / max(drawableSize.width, 1)
+        let shown = NSSize(width: w * scale * points, height: h * scale * points)
+        let now = NSRect(
+            x: (bounds.width - shown.width) / 2, y: (bounds.height - shown.height) / 2,
+            width: shown.width, height: shown.height)
+        if now != place {
+            place = now
+            window?.invalidateCursorRects(for: self)
+        }
         encoder.setRenderPipelineState(pipeline)
         encoder.setVertexBytes(&size, length: MemoryLayout.size(ofValue: size), index: 0)
         encoder.setFragmentTexture(texture, index: 0)
@@ -123,9 +136,41 @@ final class ScreenView: MTKView, MTKViewDelegate {
         buffer.commit()
     }
 
+    /// The Mac's screen as it is now, one point for each of its pixels.
+    func snapshot() -> NSBitmapImageRep? {
+        guard seen != 0, let image = NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: picture.width, pixelsHigh: picture.height, bitsPerSample: 8,
+            samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+            bytesPerRow: picture.width * 4, bitsPerPixel: 32), let data = image.bitmapData
+        else { return nil }
+        pixels.withUnsafeBufferPointer { data.update(from: $0.baseAddress!, count: picture.width * picture.height * 4) }
+        return image
+    }
+
     // MARK: Keyboard and mouse
 
     override var acceptsFirstResponder: Bool { true }
+
+    /// The Mac draws the pointer itself.
+    private static let noCursor = NSCursor(image: NSImage(size: NSSize(width: 16, height: 16)), hotSpot: .zero)
+    override func resetCursorRects() {
+        if emulator.configuration.freeMouse, emulator.session != nil {
+            addCursorRect(place.intersection(bounds), cursor: Self.noCursor)
+        }
+    }
+    /// Send the Mac's pointer to the place of an event. A point outside of the
+    /// picture counts as the nearest one inside.
+    private func point(_ e: NSEvent, _ h: OpaquePointer) {
+        guard place.width > 0, place.height > 0 else { return }
+        let at = convert(e.locationInWindow, from: nil)
+        let x = (at.x - place.minX) / place.width * Double(picture.width)
+        let y = (place.maxY - at.y) / place.height * Double(picture.height)
+        fridge_point(
+            h, Int32(min(max(x, 0), Double(picture.width - 1))), Int32(min(max(y, 0), Double(picture.height - 1))))
+    }
+    private func isInside(_ e: NSEvent) -> Bool {
+        e.window === window && place.contains(convert(e.locationInWindow, from: nil))
+    }
 
     func capture() {
         guard !captured, emulator.session != nil else { return }
@@ -136,6 +181,7 @@ final class ScreenView: MTKView, MTKViewDelegate {
     }
     func release() {
         if let s = emulator.session { fridge_release_keys(s.handle) }
+        pressed = false
         guard captured else { return }
         captured = false
         CGAssociateMouseAndMouseCursorPosition(1)
@@ -147,19 +193,25 @@ final class ScreenView: MTKView, MTKViewDelegate {
     private func handle(_ e: NSEvent) -> Bool {
         guard let window, window.isKeyWindow, window.attachedSheet == nil, let h = emulator.session?.handle
         else { return false }
+        let free = emulator.configuration.freeMouse
+        if free && captured { release() } // the setting was just changed
+        // Control and Command together are for this app.
+        let ours = e.modifierFlags.contains([.control, .command])
         switch e.type {
         case .keyDown where Int(e.keyCode) == kVK_F12:
             release()
             openSettings()
             return true
         case .keyDown:
-            // Without the mouse captured, Command shortcuts belong to this app.
-            if !captured && e.modifierFlags.contains(.command) { return false }
+            if ours { return false }
+            // Before a click captures the mouse, Command shortcuts belong to
+            // this app as well.
+            if !free && !captured && e.modifierFlags.contains(.command) { return false }
             if !e.isARepeat { fridge_key(h, Self.macKey(e.keyCode), true) }
             return true
         case .keyUp:
             fridge_key(h, Self.macKey(e.keyCode), false)
-            return captured
+            return captured || free
         case .flagsChanged:
             let flags = e.modifierFlags
             if captured && flags.contains([.control, .option]) {
@@ -171,18 +223,37 @@ final class ScreenView: MTKView, MTKViewDelegate {
             case kVK_Shift, kVK_RightShift: down = flags.contains(.shift)
             case kVK_Option, kVK_RightOption: down = flags.contains(.option)
             case kVK_CapsLock: down = flags.contains(.capsLock) // the Mac's key locks down
-            case kVK_Command, kVK_RightCommand: down = flags.contains(.command) && captured
+            case kVK_Control, kVK_RightControl: down = flags.contains(.control)
+            case kVK_Command, kVK_RightCommand: down = flags.contains(.command) && (captured || free)
             default: return false
             }
             fridge_key(h, Self.macKey(e.keyCode), down)
-            return captured
+            return captured || free
         case .mouseMoved, .leftMouseDragged:
+            if free {
+                guard pressed || isInside(e) else { return false }
+                point(e, h)
+                return pressed // the window still has to change the cursor
+            }
             guard captured else { return false }
             let speed = emulator.configuration.mouseSpeed
             let x = rest.x + e.deltaX * speed
             let y = rest.y + e.deltaY * speed
             rest = CGPoint(x: x - x.rounded(.towardZero), y: y - y.rounded(.towardZero))
             if abs(x) >= 1 || abs(y) >= 1 { fridge_mouse(h, Int32(x), Int32(y)) }
+            return true
+        case .leftMouseDown where free:
+            guard isInside(e) else { return false }
+            window.makeFirstResponder(self)
+            point(e, h)
+            pressed = true
+            fridge_button(h, true)
+            return true
+        case .leftMouseUp where free:
+            guard pressed else { return false }
+            pressed = false
+            point(e, h)
+            fridge_button(h, false)
             return true
         case .leftMouseDown:
             if captured {
@@ -209,6 +280,7 @@ final class ScreenView: MTKView, MTKViewDelegate {
         switch Int(code) {
         case kVK_RightCommand: return UInt8(kVK_Command)
         case kVK_RightShift: return UInt8(kVK_Shift)
+        case kVK_RightControl: return UInt8(kVK_Control)
         case kVK_RightOption: return UInt8(kVK_Option)
         case kVK_ISO_Section: return UInt8(kVK_ANSI_Grave)
         default: return UInt8(truncatingIfNeeded: code)

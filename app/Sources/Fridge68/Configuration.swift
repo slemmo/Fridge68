@@ -71,8 +71,12 @@ struct Configuration: Codable, Equatable {
     var scaling = Scaling.whole
     var volume = 0.7
     var mouseSpeed = 1.0
+    /// Hold on to the mouse after a click. Missing in older files.
+    var captureMouse: Bool?
 
     var mac: MacModel { model ?? .plus }
+    /// The Mac's pointer goes where the host's is, and the mouse stays free.
+    var freeMouse: Bool { !(captureMouse ?? false) }
 
     /// Change to another Mac, keeping what fits it.
     mutating func become(_ new: MacModel) {

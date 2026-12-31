@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import SwiftUI
+import UniformTypeIdentifiers
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation {
@@ -165,6 +166,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if let url = Panels.open() { emulator.insertCD(url) }
     }
     @objc func ejectCD(_ sender: Any?) { emulator.ejectCD() }
+    @objc func copyScreen(_ sender: Any?) {
+        guard let image = screen.snapshot()?.representation(using: .png, properties: [:]) else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setData(image, forType: .png)
+    }
+    @objc func saveScreen(_ sender: Any?) {
+        // The picture of now, not of when the panel is closed.
+        guard let image = screen.snapshot()?.representation(using: .png, properties: [:]) else { return }
+        screen.release()
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "\(emulator.running?.name ?? "Mac") screen.png"
+        panel.allowedContentTypes = [.png]
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do { try image.write(to: url) } catch { emulator.error = error.localizedDescription }
+    }
     @objc func setSize(_ sender: NSMenuItem) {
         guard !mac.styleMask.contains(.fullScreen) else { return }
         let (w, h) = screen.picture
@@ -174,7 +190,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         let on = emulator.session != nil
         switch item.action {
-        case #selector(resetMac), #selector(interruptMac): return on
+        case #selector(resetMac), #selector(interruptMac), #selector(copyScreen), #selector(saveScreen): return on
         case #selector(pauseMac):
             item.title = emulator.paused ? "Resume" : "Pause"
             return on
@@ -203,16 +219,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         func own(_ title: String, _ action: Selector, _ key: String = "", tag: Int = 0) -> NSMenuItem {
             let i = NSMenuItem(title: title, action: action, keyEquivalent: key)
             i.target = self
+            // Command alone belongs to the emulated Mac.
+            i.keyEquivalentModifierMask = [.control, .command]
             i.tag = tag
             return i
         }
         func standard(_ title: String, _ action: Selector, _ key: String = "") -> NSMenuItem {
             NSMenuItem(title: title, action: action, keyEquivalent: key)
         }
+        let settings = own("Settings…", #selector(showSettings), ",")
+        settings.keyEquivalentModifierMask = [.command]
         _ = menu("Fridge68", [
             standard("About Fridge68", #selector(NSApplication.orderFrontStandardAboutPanel(_:))),
             .separator(),
-            own("Settings…", #selector(showSettings), ","),
+            settings,
             .separator(),
             standard("Hide Fridge68", #selector(NSApplication.hide(_:)), "h"),
             standard("Quit Fridge68", #selector(NSApplication.terminate(_:)), "q"),
@@ -241,12 +261,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             own("Insert CD…", #selector(insertCD)),
             own("Force Eject CD", #selector(ejectCD)),
         ])
+        let fullScreen = standard("Enter Full Screen", #selector(NSWindow.toggleFullScreen(_:)), "f")
+        fullScreen.keyEquivalentModifierMask = [.control, .command]
         _ = menu("View", [
             own("Actual Size", #selector(setSize), "1", tag: 1),
             own("Double Size", #selector(setSize), "2", tag: 2),
             own("Triple Size", #selector(setSize), "3", tag: 3),
             .separator(),
-            standard("Enter Full Screen", #selector(NSWindow.toggleFullScreen(_:)), "f"),
+            fullScreen,
+            .separator(),
+            own("Copy Picture of the Screen", #selector(copyScreen), "c"),
+            own("Save Picture of the Screen…", #selector(saveScreen), "s"),
         ])
         NSApp.windowsMenu = menu("Window", [
             standard("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"),

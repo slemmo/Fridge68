@@ -235,6 +235,9 @@ impl Machine for MacPlus {
     fn ram(&self) -> &[u8] {
         &self.bus.ram
     }
+    fn ram_at_mut(&mut self, addr: u32) -> &mut [u8] {
+        &mut self.bus.ram[addr as usize..]
+    }
     fn pc(&self) -> u32 {
         self.cpu.instruction_address()
     }

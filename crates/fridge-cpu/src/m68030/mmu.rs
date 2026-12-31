@@ -1,7 +1,7 @@
 //! The 68030's memory management unit.
 
-use super::{Bus32, Ea, Why, Cpu, R};
 use super::Abort;
+use super::{Bus32, Cpu, Ea, Why, R};
 use crate::fc;
 
 const ATC: usize = 512;
@@ -91,7 +91,13 @@ struct Walk {
 impl<const G: u32> Cpu<G> {
     /// Logical to physical. The flag says the caches must not keep the data.
     #[inline(always)]
-    pub(super) fn translate<B: Bus32>(&mut self, bus: &mut B, addr: u32, f: u8, write: bool) -> Result<(u32, bool), ()> {
+    pub(super) fn translate<B: Bus32>(
+        &mut self,
+        bus: &mut B,
+        addr: u32,
+        f: u8,
+        write: bool,
+    ) -> Result<(u32, bool), ()> {
         if !self.mmu.on {
             return Ok((addr, false));
         }
@@ -219,11 +225,17 @@ impl<const G: u32> Cpu<G> {
             }
             if kind == 1 {
                 // A page, perhaps before all index fields were used.
-                if long && fields.next().is_some_and(|bits| {
-                    let i = addr << used >> (32 - bits);
-                    let bound = d0 >> 16 & 0x7fff;
-                    if d0 >> 31 == 0 { i > bound } else { i < bound }
-                }) {
+                if long
+                    && fields.next().is_some_and(|bits| {
+                        let i = addr << used >> (32 - bits);
+                        let bound = d0 >> 16 & 0x7fff;
+                        if d0 >> 31 == 0 {
+                            i > bound
+                        } else {
+                            i < bound
+                        }
+                    })
+                {
                     out.status |= psr::LIMIT | psr::INVALID;
                     break;
                 }
@@ -243,7 +255,17 @@ impl<const G: u32> Cpu<G> {
         out
     }
     #[allow(clippy::too_many_arguments)]
-    fn page_descriptor<B: Bus32>(&mut self, bus: &mut B, at: u32, long: bool, write: bool, update: bool, f: u8, rest: u32, out: &mut Walk) {
+    fn page_descriptor<B: Bus32>(
+        &mut self,
+        bus: &mut B,
+        at: u32,
+        long: bool,
+        write: bool,
+        update: bool,
+        f: u8,
+        rest: u32,
+        out: &mut Walk,
+    ) {
         let d0 = bus.read(at, 4, fc::SUPER_DATA);
         let d1 = if long { bus.read(at.wrapping_add(4), 4, fc::SUPER_DATA) } else { d0 };
         let (Ok(d0), Ok(d1)) = (d0, d1) else {
@@ -263,7 +285,17 @@ impl<const G: u32> Cpu<G> {
         self.finish_page(bus, at, d0, d1, write, update, rest, out);
     }
     #[allow(clippy::too_many_arguments)]
-    fn finish_page<B: Bus32>(&mut self, bus: &mut B, at: u32, d0: u32, d1: u32, write: bool, update: bool, rest: u32, out: &mut Walk) {
+    fn finish_page<B: Bus32>(
+        &mut self,
+        bus: &mut B,
+        at: u32,
+        d0: u32,
+        d1: u32,
+        write: bool,
+        update: bool,
+        rest: u32,
+        out: &mut Walk,
+    ) {
         let mut new = d0;
         if update && out.status & psr::SUPER == 0 {
             new |= 8;
@@ -434,6 +466,10 @@ impl<const G: u32> Cpu<G> {
         Ok(())
     }
 
+    /// Empty the data cache of a 68030, after memory was changed behind it.
+    pub fn forget_data(&mut self) {
+        self.dcache.iter_mut().for_each(|l| l.valid = 0);
+    }
     /// For a debugger: the physical address, or None. Changes nothing.
     pub fn peek_translation<B: Bus32>(&mut self, bus: &mut B, addr: u32) -> Option<u32> {
         if Self::M040 {

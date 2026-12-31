@@ -92,6 +92,9 @@ void fridge_stop(FridgeSession *session);
 void fridge_key(FridgeSession *, uint8_t code, bool down); // Mac virtual key code
 void fridge_release_keys(FridgeSession *);
 void fridge_mouse(FridgeSession *, int32_t dx, int32_t dy);
+// Put the pointer at a place on the main screen instead. Works with Mac OS, and
+// does nothing before it runs.
+void fridge_point(FridgeSession *, int32_t x, int32_t y);
 void fridge_button(FridgeSession *, bool down);
 void fridge_reset(FridgeSession *);
 void fridge_interrupt(FridgeSession *, bool down);

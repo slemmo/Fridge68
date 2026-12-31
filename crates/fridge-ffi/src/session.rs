@@ -72,6 +72,8 @@ pub enum Command {
     ReleaseKeys,
     Mouse(i32, i32),
     Button(bool),
+    /// Put the pointer at a place on the screen.
+    Point(i16, i16),
     Reset,
     /// The programmer's interrupt switch.
     Interrupt(bool),
@@ -391,6 +393,7 @@ impl Worker {
                 Command::ReleaseKeys => self.mac.release_input(),
                 Command::Mouse(x, y) => self.mac.move_mouse(x, y),
                 Command::Button(down) => self.mac.set_button(down),
+                Command::Point(x, y) => _ = self.mac.point(x, y),
                 Command::Reset => self.mac.reset(),
                 Command::Interrupt(down) => self.mac.interrupt(down),
                 Command::Pause(p) => self.paused = p,

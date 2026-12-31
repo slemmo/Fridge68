@@ -294,6 +294,11 @@ impl Machine for MacAv {
     fn ram(&self) -> &[u8] {
         &self.bus.ram
     }
+    fn ram_at_mut(&mut self, addr: u32) -> &mut [u8] {
+        let p = self.cpu.peek_translation(&mut self.bus, addr);
+        let i = p.and_then(|p| self.bus.ram_index(p)).unwrap_or(0);
+        &mut self.bus.ram[i..]
+    }
     fn ram_at(&mut self, addr: u32) -> &[u8] {
         let p = self.cpu.peek_translation(&mut self.bus, addr);
         &self.bus.ram[p.and_then(|p| self.bus.ram_index(p)).unwrap_or(0)..]

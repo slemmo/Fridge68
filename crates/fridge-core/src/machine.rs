@@ -121,6 +121,28 @@ pub trait Machine: Send {
     fn key(&mut self, code: u8, down: bool);
     /// Relative movement in mouse counts.
     fn move_mouse(&mut self, dx: i32, dy: i32);
+    /// Put the pointer at a place on the main screen, the way the mouse driver
+    /// of Mac OS does it: in its low memory. False if Mac OS does not run yet,
+    /// or keeps the pointer for itself.
+    fn point(&mut self, x: i16, y: i16) -> bool {
+        // ROMBase is there once the ROM has tested the memory and set it up.
+        if !matches!(self.ram_at(0x2ae)[..4], [0, 0x40, 0, 0] | [0x40, _, 0, 0]) {
+            return false;
+        }
+        let m = &mut self.ram_at_mut(0x800)[..0x100];
+        // The pointer follows the mouse if CrsrCouple is not 0.
+        let couple = m[0xcf];
+        if couple == 0 {
+            return false;
+        }
+        let at = [y.to_be_bytes(), x.to_be_bytes()].concat();
+        if m[0x28..0x2c] != at[..] {
+            m[0x28..0x2c].copy_from_slice(&at); // MTemp
+            m[0x2c..0x30].copy_from_slice(&at); // RawMouse
+            m[0xce] = couple; // CrsrNew
+        }
+        true
+    }
     /// Mouse movement that has not reached the Mac yet.
     fn mouse_pending(&self) -> bool;
     fn set_button(&mut self, down: bool);
@@ -155,6 +177,8 @@ pub trait Machine: Send {
     fn ram_at(&mut self, addr: u32) -> &[u8] {
         &self.ram()[addr as usize..]
     }
+    /// The same, to change it.
+    fn ram_at_mut(&mut self, addr: u32) -> &mut [u8];
     fn pc(&self) -> u32;
     /// The instruction word at the program counter, if it can be read without
     /// side effects.

@@ -68,8 +68,9 @@ folders are only changed with `--write`.
     open build/Fridge68.app
 
 This needs macOS 13 or later, Rust, and Xcode or its command line tools. Choose
-your ROM and a startup floppy or hard disk, then Start. Click the screen to give
-the Mac the mouse, Control-Option to get it back, and F12 for the settings.
+your ROM and a startup floppy or hard disk, then Start. The
+Mac's pointer follows yours. F12 opens the settings, where you can also let a
+click capture the mouse, as some games need.
 
 If the compiler reports a redefinition of `SwiftBridging`, an old file is left in
 the command line tools. Reinstall them.

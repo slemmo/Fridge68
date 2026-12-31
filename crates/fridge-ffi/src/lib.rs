@@ -96,6 +96,10 @@ pub unsafe extern "C" fn fridge_mouse(s: *mut Session, dx: i32, dy: i32) {
     (*s).send(Command::Mouse(dx, dy));
 }
 #[no_mangle]
+pub unsafe extern "C" fn fridge_point(s: *mut Session, x: i32, y: i32) {
+    (*s).send(Command::Point(x.clamp(0, 0x7fff) as i16, y.clamp(0, 0x7fff) as i16));
+}
+#[no_mangle]
 pub unsafe extern "C" fn fridge_button(s: *mut Session, down: bool) {
     (*s).send(Command::Button(down));
 }
