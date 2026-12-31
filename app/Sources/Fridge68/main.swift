@@ -9,6 +9,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var settings: NSWindow!
     private var mac: NSWindow!
     private var screen: ScreenView!
+    /// The model that the Mac's window was last sized for.
+    private var fitted: MacModel?
     private var watching: Set<AnyCancellable> = []
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -24,6 +26,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }.store(in: &watching)
         emulator.$configuration.debounce(for: .seconds(1), scheduler: RunLoop.main)
             .sink { ConfigurationStore.saveLastUsed($0) }.store(in: &watching)
+        emulator.switchedOff = { [weak self] in
+            guard let self else { return }
+            self.screen.release()
+            self.mac.close()
+            self.showSettings(nil)
+        }
         settings.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -61,7 +69,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         mac = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1024, height: 684 + 26),
             styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
-        mac.title = "Macintosh Plus"
+        mac.title = "Fridge68"
         mac.isReleasedWhenClosed = false
         mac.collectionBehavior = [.fullScreenPrimary]
         mac.contentMinSize = NSSize(width: 512, height: 342 + 26)
@@ -74,11 +82,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private func start() {
         if emulator.session != nil && !confirm("Restart the Mac?", button: "Restart") { return }
         emulator.start()
-        if emulator.session != nil { showMac() }
+        guard let now = emulator.running?.mac else { return }
+        if now != fitted { fitWindow(now) }
+        showMac()
+    }
+    /// Gives a new Mac a window of twice its size, or less on a small screen.
+    private func fitWindow(_ model: MacModel) {
+        fitted = model
+        let (w, h) = model.screen
+        mac.contentMinSize = NSSize(width: w, height: h + 26)
+        guard !mac.styleMask.contains(.fullScreen) else { return }
+        let room = (mac.screen ?? NSScreen.main)?.visibleFrame.size ?? NSSize(width: 1280, height: 800)
+        let fits = 2 * w <= Int(room.width) && 2 * h + 26 + 28 <= Int(room.height)
+        let old = mac.contentLayoutRect.size
+        let new = NSSize(width: fits ? 2 * w : w, height: (fits ? 2 * h : h) + 26)
+        if old != new {
+            mac.setContentSize(new)
+            mac.center()
+        }
     }
     private func showMac() {
         settings.orderOut(nil)
-        mac.title = emulator.running?.name ?? "Macintosh Plus"
+        mac.title = emulator.running?.name ?? "Fridge68"
         mac.makeKeyAndOrderFront(nil)
         mac.makeFirstResponder(screen)
     }
@@ -125,17 +150,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     @objc func resetMac(_ sender: Any?) { if confirm("Reset the Mac?", button: "Reset") { emulator.reset() } }
     @objc func pauseMac(_ sender: Any?) { emulator.togglePause() }
     @objc func interruptMac(_ sender: Any?) { emulator.interrupt() }
-    @objc func toggleSpeed(_ sender: Any?) {
-        emulator.configuration.speed = emulator.configuration.speed == .exact ? .unlimited : .exact
+    @objc func setSpeed(_ sender: NSMenuItem) {
+        if let speed = MachineSpeed(rawValue: sender.tag) { emulator.configuration.speed = speed }
     }
     @objc func insertDisk(_ sender: NSMenuItem) {
         screen.release()
         if let url = Panels.open() { emulator.insert(url, drive: sender.tag) }
     }
     @objc func ejectDisk(_ sender: NSMenuItem) { emulator.eject(sender.tag) }
+    @objc func insertCD(_ sender: Any?) {
+        if let url = Panels.open() { emulator.insertCD(url) }
+    }
+    @objc func ejectCD(_ sender: Any?) { emulator.ejectCD() }
     @objc func setSize(_ sender: NSMenuItem) {
         guard !mac.styleMask.contains(.fullScreen) else { return }
-        mac.setContentSize(NSSize(width: 512 * sender.tag, height: 342 * sender.tag + 26))
+        let (w, h) = (emulator.running?.mac ?? .plus).screen
+        mac.setContentSize(NSSize(width: w * sender.tag, height: h * sender.tag + 26))
     }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
@@ -145,11 +175,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         case #selector(pauseMac):
             item.title = emulator.paused ? "Resume" : "Pause"
             return on
-        case #selector(toggleSpeed):
-            item.state = emulator.configuration.speed == .unlimited ? .on : .off
+        case #selector(setSpeed):
+            item.state = emulator.configuration.speed.rawValue == item.tag ? .on : .off
             return true
         case #selector(insertDisk): return on && item.tag < (emulator.running?.floppyDrives ?? 0)
         case #selector(ejectDisk): return on && emulator.disks[item.tag] != nil
+        case #selector(insertCD): return emulator.running?.hasCD == true
+        case #selector(ejectCD): return emulator.cd != nil
         case #selector(setSize): return mac.isVisible
         default: return true
         }
@@ -190,7 +222,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         ])
         _ = menu("Machine", [
             own("Pause", #selector(pauseMac), "p"),
-            own("Unlimited Speed", #selector(toggleSpeed), "u"),
+            .separator(),
+            own("Exact Speed", #selector(setSpeed), "e", tag: MachineSpeed.exact.rawValue),
+            own("Accelerated Processor", #selector(setSpeed), "t", tag: MachineSpeed.accelerated.rawValue),
+            own("Unlimited Speed", #selector(setSpeed), "u", tag: MachineSpeed.unlimited.rawValue),
             .separator(),
             own("Reset…", #selector(resetMac), "r"),
             own("Programmer's Interrupt", #selector(interruptMac)),
@@ -199,6 +234,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             own("Insert Disk in External Drive…", #selector(insertDisk), tag: 1),
             own("Force Eject Internal Drive", #selector(ejectDisk)),
             own("Force Eject External Drive", #selector(ejectDisk), tag: 1),
+            .separator(),
+            own("Insert CD…", #selector(insertCD)),
+            own("Force Eject CD", #selector(ejectCD)),
         ])
         _ = menu("View", [
             own("Actual Size", #selector(setSize), "1", tag: 1),

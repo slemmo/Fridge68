@@ -1,7 +1,8 @@
-//! NCR 5380 and the hard disks on its bus.
+//! NCR 5380 and the drives on its bus.
 //!
 //! The targets answer at once, so REQ is always up when a byte is due.
 
+use crate::cdrom::{Answer, Cdrom};
 use crate::disk::Disk;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,6 +51,7 @@ pub struct Target {
 
 pub struct Scsi {
     pub targets: [Option<Target>; 7],
+    pub cdroms: [Option<Cdrom>; 7],
     odr: u8,
     icr: u8,
     mr: u8,
@@ -67,6 +69,8 @@ pub struct Scsi {
     buf: Vec<u8>,
     pos: usize,
     status: u8,
+    /// Another controller holds ATN, so message bytes keep coming.
+    more_messages: bool,
     /// Set by each access that moved data, for a drive light.
     pub activity: u64,
 }
@@ -75,6 +79,7 @@ impl Default for Scsi {
     fn default() -> Self {
         Self {
             targets: Default::default(),
+            cdroms: Default::default(),
             odr: 0,
             icr: 0,
             mr: 0,
@@ -89,6 +94,7 @@ impl Default for Scsi {
             buf: vec![],
             pos: 0,
             status: 0,
+            more_messages: false,
             activity: 0,
         }
     }
@@ -98,7 +104,12 @@ impl Scsi {
     pub fn attach(&mut self, id: usize, disk: Box<dyn Disk>) {
         self.targets[id] = Some(Target { disk, sense: 0, asc: 0 });
     }
+    /// Whether a device has this ID.
+    pub fn answers(&self, id: usize) -> bool {
+        id < 7 && (self.targets[id].is_some() || self.cdroms[id].is_some())
+    }
     pub fn reset(&mut self) {
+        self.cdroms.iter_mut().flatten().for_each(Cdrom::reset);
         (self.odr, self.icr, self.mr, self.tcr) = (0, 0, 0, 0);
         self.irq = false;
         self.dma_started = false;
@@ -121,7 +132,14 @@ impl Scsi {
     fn phase_match(&self) -> bool {
         self.phase.lines() == self.tcr & 7
     }
-    fn drq(&self) -> bool {
+    pub fn irq(&self) -> bool {
+        self.irq
+    }
+    /// A pseudo-DMA access would not have to wait.
+    pub fn ready(&self) -> bool {
+        self.dma_ready()
+    }
+    pub fn drq(&self) -> bool {
         self.sent || self.dma_ready()
     }
     /// A pseudo-DMA access now would move a byte across the bus.
@@ -156,10 +174,13 @@ impl Scsi {
             2 => self.mr,
             3 => self.tcr,
             4 => {
+                // While receiving in DMA mode the chip takes each byte at once and
+                // answers the target itself, so its REQ is already gone.
+                let taken = self.phase == Phase::DataIn && self.dma_ready();
                 let busy = self.phase != Phase::Free || self.icr & ICR_BSY != 0;
                 self.icr & ICR_RST
                     | (busy as u8) << 6
-                    | (self.req as u8) << 5
+                    | ((self.req && !taken) as u8) << 5
                     | self.phase.lines() << 2
                     | (self.icr & ICR_SEL) >> 1
             }
@@ -219,7 +240,7 @@ impl Scsi {
         }
         if self.phase == Phase::Free && v & (ICR_SEL | ICR_DATA | ICR_BSY) == ICR_SEL | ICR_DATA {
             // Selection: the host's own ID (7) is ignored.
-            if let Some(id) = (0..7).rev().find(|&i| self.odr >> i & 1 != 0 && self.targets[i].is_some()) {
+            if let Some(id) = (0..7).rev().find(|&i| self.odr >> i & 1 != 0 && self.answers(i)) {
                 self.target = id;
                 self.phase = Phase::Selected;
             }
@@ -263,9 +284,55 @@ impl Scsi {
             }
             Phase::Status => self.enter(Phase::MessageIn),
             Phase::MessageIn => self.bus_free(),
+            Phase::MessageOut if self.more_messages => {}
             Phase::MessageOut => self.enter(Phase::Command),
             _ => {}
         }
+    }
+
+    // ---- the bus as another controller drives it -------------------------------
+
+    /// Select a target; true if one answers. `attention` makes it ask for
+    /// messages first.
+    pub fn connect(&mut self, id: usize, attention: bool) -> bool {
+        self.bus_free();
+        if !self.answers(id) {
+            return false;
+        }
+        self.target = id;
+        self.cmd.clear();
+        self.more_messages = false;
+        self.enter(if attention { Phase::MessageOut } else { Phase::Command });
+        true
+    }
+    pub fn connected(&self) -> bool {
+        self.phase.transfers()
+    }
+    /// The MSG, C/D and I/O lines.
+    pub fn phase_lines(&self) -> u8 {
+        self.phase.lines()
+    }
+    /// Bytes that the target will still send in a data phase.
+    pub fn data_left(&self) -> usize {
+        if self.phase == Phase::DataIn {
+            self.buf.len() - self.pos
+        } else {
+            0
+        }
+    }
+    /// The byte that the target has put on the bus.
+    pub fn peek(&self) -> u8 {
+        self.bus_data()
+    }
+    /// Acknowledge it.
+    pub fn accept(&mut self) {
+        self.handshake();
+    }
+    /// Send a byte; `last` ends a message.
+    pub fn send(&mut self, v: u8, last: bool) {
+        self.more_messages = !last;
+        self.odr = v;
+        self.handshake();
     }
 
     fn good(&mut self) {
@@ -302,6 +369,21 @@ impl Scsi {
     fn execute(&mut self) {
         self.activity += 1;
         let c = self.cmd.clone();
+        if let Some(cd) = &mut self.cdroms[self.target] {
+            self.status = 0;
+            return match cd.command(&c) {
+                Answer::Good => self.good(),
+                Answer::Send(d) => self.reply(d, usize::MAX),
+                Answer::Take(n) => {
+                    self.buf = vec![0; n];
+                    self.enter(Phase::DataOut);
+                }
+                Answer::Error => {
+                    self.status = 2;
+                    self.enter(Phase::Status);
+                }
+            };
+        }
         // Only LUN 0 exists.
         if c[1] >> 5 != 0 && !matches!(c[0], 0x03 | 0x12) {
             return self.check(5, 0x25);
@@ -309,9 +391,15 @@ impl Scsi {
         let Some(t) = &mut self.targets[self.target] else { return self.bus_free() };
         let blocks = t.disk.blocks();
         match c[0] {
-            // Test unit ready, rezero, reassign, seek, start/stop, diagnostics,
-            // prevent removal, seek(10), verify
-            0x00 | 0x01 | 0x0b | 0x1b | 0x1d | 0x1e | 0x2b | 0x2f => self.good(),
+            0x1b => {
+                if c[4] & 3 == 3 {
+                    t.disk.reload();
+                }
+                self.good();
+            }
+            // Test unit ready, rezero, reassign, seek, diagnostics, prevent
+            // removal, seek(10), verify
+            0x00 | 0x01 | 0x0b | 0x1d | 0x1e | 0x2b | 0x2f => self.good(),
             0x04 => self.good(), // FORMAT UNIT: the image is already "formatted"
             0x03 => {
                 let mut d = vec![0; 18];
@@ -384,6 +472,9 @@ impl Scsi {
         }
     }
     fn finish_write(&mut self) {
+        if let Some(cd) = &mut self.cdroms[self.target] {
+            return cd.taken(&self.buf);
+        }
         if matches!(self.cmd[0], 0x0a | 0x2a) {
             let (at, _) = self.extent();
             let t = self.targets[self.target].as_mut().unwrap();

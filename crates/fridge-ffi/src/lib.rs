@@ -6,8 +6,8 @@
 
 pub mod session;
 
-use fridge_core::plus::{HEIGHT, WIDTH};
-use session::{Command, Config, Session, Speed, Status};
+use fridge_core::Model;
+use session::{Command, Config, Session, Speed, Status, MAX_HEIGHT, MAX_WIDTH};
 use std::ffi::{c_char, CStr, OsStr};
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
@@ -27,6 +27,8 @@ pub struct FridgeConfig {
     hard_disk_count: usize,
     pram: *const c_char,
     clock: u32,
+    trash: Option<session::TrashFn>,
+    cd_id: i32,
 }
 
 unsafe fn path(p: *const c_char) -> PathBuf {
@@ -56,6 +58,8 @@ pub unsafe extern "C" fn fridge_start(c: *const FridgeConfig, error: *mut c_char
         hard_disks: disks.iter().map(|d| (d.scsi_id as usize, path(d.path), d.read_only)).collect(),
         pram: (!c.pram.is_null()).then(|| path(c.pram)),
         clock: c.clock,
+        trash: c.trash,
+        cd: usize::try_from(c.cd_id).ok(),
     };
     match Session::start(config) {
         Ok(s) => Box::into_raw(Box::new(s)),
@@ -102,7 +106,11 @@ pub unsafe extern "C" fn fridge_pause(s: *mut Session, paused: bool) {
 }
 #[no_mangle]
 pub unsafe extern "C" fn fridge_speed(s: *mut Session, speed: u32) {
-    (*s).send(Command::Speed(if speed == 1 { Speed::Unlimited } else { Speed::Exact }));
+    (*s).send(Command::Speed(match speed {
+        1 => Speed::Unlimited,
+        2 => Speed::Accelerated,
+        _ => Speed::Exact,
+    }));
 }
 #[no_mangle]
 pub unsafe extern "C" fn fridge_insert(s: *mut Session, drive: u32, p: *const c_char, read_only: bool) {
@@ -112,10 +120,26 @@ pub unsafe extern "C" fn fridge_insert(s: *mut Session, drive: u32, p: *const c_
 pub unsafe extern "C" fn fridge_eject(s: *mut Session, drive: u32) {
     (*s).send(Command::Eject(drive as usize));
 }
+#[no_mangle]
+pub unsafe extern "C" fn fridge_insert_cd(s: *mut Session, p: *const c_char) {
+    (*s).send(Command::InsertCd(path(p)));
+}
+#[no_mangle]
+pub unsafe extern "C" fn fridge_eject_cd(s: *mut Session) {
+    (*s).send(Command::EjectCd);
+}
 
 #[no_mangle]
-pub unsafe extern "C" fn fridge_frame(s: *mut Session, seen: u64, pixels: *mut u8) -> u64 {
-    (*s).frame(seen, std::slice::from_raw_parts_mut(pixels, WIDTH * HEIGHT))
+pub unsafe extern "C" fn fridge_frame(
+    s: *mut Session,
+    seen: u64,
+    pixels: *mut u8,
+    width: *mut u32,
+    height: *mut u32,
+) -> u64 {
+    let (n, w, h) = (*s).frame(seen, std::slice::from_raw_parts_mut(pixels, MAX_WIDTH * MAX_HEIGHT * 4));
+    (*width, *height) = (w as u32, h as u32);
+    n
 }
 #[no_mangle]
 pub unsafe extern "C" fn fridge_audio(s: *mut Session, samples: *mut i16, count: usize) {
@@ -131,16 +155,26 @@ pub unsafe extern "C" fn fridge_disk(s: *mut Session, drive: u32, text: *mut c_c
     (*s).disk(drive as usize).map(|p| put(&p.to_string_lossy(), text, size)).is_some()
 }
 #[no_mangle]
+pub unsafe extern "C" fn fridge_cd(s: *mut Session, text: *mut c_char, size: usize) -> bool {
+    (*s).cd().map(|p| put(&p.to_string_lossy(), text, size)).is_some()
+}
+#[no_mangle]
 pub unsafe extern "C" fn fridge_message(s: *mut Session, text: *mut c_char, size: usize) -> bool {
     (*s).message().map(|m| put(&m, text, size)).is_some()
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn fridge_check_rom(p: *const c_char, text: *mut c_char, size: usize) -> bool {
+pub unsafe extern "C" fn fridge_check_rom(p: *const c_char, text: *mut c_char, size: usize) -> u32 {
     let r = std::fs::read(path(p)).map_err(|e| e.to_string());
-    let r = r.and_then(|rom| session::rom_version(&rom).map(str::to_string));
-    put(r.as_ref().unwrap_or_else(|e| e), text, size);
-    r.is_ok()
+    let r = r.and_then(|rom| Model::of_rom(&rom));
+    put(r.as_ref().map_or_else(|e| e.as_str(), |r| r.1), text, size);
+    r.map_or(0, |r| r.0 as u32)
+}
+#[no_mangle]
+pub unsafe extern "C" fn fridge_ram_sizes(model: u32, count: *mut usize) -> *const u32 {
+    let sizes = Model::ALL.iter().find(|m| **m as u32 == model).map_or(&[][..], |m| m.ram_sizes());
+    *count = sizes.len();
+    sizes.as_ptr()
 }
 #[no_mangle]
 pub unsafe extern "C" fn fridge_create_image(p: *const c_char, bytes: u64, error: *mut c_char, size: usize) -> bool {

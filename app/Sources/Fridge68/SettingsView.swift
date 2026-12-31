@@ -11,6 +11,7 @@ struct SettingsView: View {
         case memory = "ROM and memory"
         case floppies = "Floppy drives"
         case hardDisks = "Hard drives"
+        case cd = "CD-ROM drive"
         case display = "Display"
         case sound = "Sound"
         case input = "Keyboard and mouse"
@@ -25,6 +26,7 @@ struct SettingsView: View {
             case .memory: "memorychip"
             case .floppies: "opticaldiscdrive"
             case .hardDisks: "internaldrive"
+            case .cd: "opticaldisc"
             case .display: "display"
             case .sound: "speaker.wave.2"
             case .input: "keyboard"
@@ -33,7 +35,7 @@ struct SettingsView: View {
     }
     private static let groups: [(String, [Page])] = [
         ("Settings", [.about, .machine, .configurations]),
-        ("Hardware", [.cpu, .memory, .floppies, .hardDisks]),
+        ("Hardware", [.cpu, .memory, .floppies, .hardDisks, .cd]),
         ("Host", [.display, .sound, .input]),
     ]
 
@@ -84,9 +86,10 @@ struct SettingsView: View {
         case .configurations: ConfigurationsPage(emulator: emulator)
         case .machine: MachinePage(emulator: emulator)
         case .cpu: SpeedPage(c: $emulator.configuration)
-        case .memory: MemoryPage(c: $emulator.configuration)
+        case .memory: MemoryPage(emulator: emulator)
         case .floppies: FloppyPage(emulator: emulator)
         case .hardDisks: HardDiskPage(emulator: emulator)
+        case .cd: CDPage(emulator: emulator)
         case .display: DisplayPage(c: $emulator.configuration)
         case .sound: SoundPage(c: $emulator.configuration)
         case .input: InputPage(c: $emulator.configuration)
@@ -155,11 +158,28 @@ private struct FileRow: View {
     }
 }
 
+/// Chooses the ROM and says which one it is.
+private struct ROMRows: View {
+    @ObservedObject var emulator: Emulator
+
+    var body: some View {
+        FileRow(title: "ROM", path: emulator.configuration.rom) { emulator.configuration.rom = $0.path }
+        let rom = emulator.rom
+        Label(
+            rom?.message ?? "Checking the ROM…",
+            systemImage: rom.map { $0.model != nil ? "checkmark.circle" : "exclamationmark.triangle" } ?? "clock"
+        )
+        .foregroundStyle(rom.map { $0.model != nil ? Color.green : .orange } ?? .secondary)
+    }
+}
+
 @MainActor
 enum Panels {
-    static func open(path: String = "") -> URL? {
+    static func open(path: String = "", folder: Bool = false) -> URL? {
         let p = NSOpenPanel()
-        p.canChooseDirectories = false
+        p.canChooseDirectories = folder
+        p.canChooseFiles = !folder
+        p.canCreateDirectories = folder
         if !path.isEmpty { p.directoryURL = URL(fileURLWithPath: path).deletingLastPathComponent() }
         return p.runModal() == .OK ? p.url : nil
     }
@@ -181,7 +201,7 @@ private struct AboutPage: View {
         Page {
             Text("Fridge68").font(.largeTitle.bold())
             Text("A 68k Macintosh emulator, written from scratch.")
-            Note("This version emulates the Macintosh Plus. You need your own ROM and system disks.")
+            Note("This version emulates Macs from the Plus to the Quadra 840AV. You need your own ROM and system disks.")
             Link("github.com/slemmo/Fridge68", destination: URL(string: "https://github.com/slemmo/Fridge68")!)
         }
     }
@@ -189,18 +209,21 @@ private struct AboutPage: View {
 
 private struct MachinePage: View {
     @ObservedObject var emulator: Emulator
-    private var rom: (ok: Bool, message: String) { Emulator.checkROM(emulator.configuration.rom) }
 
     var body: some View {
         Page {
             Section {
-                LabeledContent("Model", value: "Macintosh Plus")
-                Note("More models are planned, from the SE/30 to the Quadra 840AV.")
+                Picker("Model", selection: Binding(
+                    get: { emulator.configuration.mac }, set: { emulator.choose($0) })) {
+                    ForEach(MacModel.allCases) { Text($0.name).tag($0) }
+                }
+                LabeledContent("Processor", value: emulator.configuration.mac.processor)
+                LabeledContent("Screen", value: emulator.configuration.mac.display)
+                Note(
+                    "Choosing a model picks its ROM too, if it is in the same folder as a ROM you used before.")
             }
             Section {
-                FileRow(title: "ROM", path: emulator.configuration.rom) { emulator.configuration.rom = $0.path }
-                Label(rom.message, systemImage: rom.ok ? "checkmark.circle" : "exclamationmark.triangle")
-                    .foregroundStyle(rom.ok ? .green : .orange)
+                ROMRows(emulator: emulator)
                 FileRow(
                     title: "Startup floppy", path: emulator.configuration.floppies[0].path,
                     choose: { emulator.configuration.floppies[0].path = $0.path },
@@ -259,36 +282,38 @@ private struct SpeedPage: View {
     @Binding var c: Configuration
     var body: some View {
         Page {
-            LabeledContent("Processor", value: "68000 at 7.83 MHz")
+            LabeledContent("Processor", value: c.mac.processor)
             Picker("Speed", selection: $c.speed) {
                 Text("Exact speed of the original Mac").tag(MachineSpeed.exact)
+                Text("Accelerated processor").tag(MachineSpeed.accelerated)
                 Text("Unlimited").tag(MachineSpeed.unlimited)
             }
             .pickerStyle(.radioGroup)
             Note(
+                "Accelerated speeds up only the processor, as far as this computer allows. Sound, screen and clock keep "
+                    + "their normal speed. Old games may run too fast.")
+            Note(
                 "Unlimited runs the whole Mac as fast as possible, so its clock runs fast too and there is no sound. "
-                    + "It is useful for long installs. A mode that speeds up only the processor will come later.")
+                    + "It is useful for long installs.")
         }
     }
 }
 
 private struct MemoryPage: View {
-    @Binding var c: Configuration
+    @ObservedObject var emulator: Emulator
     var body: some View {
-        let rom = Emulator.checkROM(c.rom)
         Page {
             Section {
-                FileRow(title: "ROM", path: c.rom) { c.rom = $0.path }
-                Label(rom.message, systemImage: rom.ok ? "checkmark.circle" : "exclamationmark.triangle")
-                    .foregroundStyle(rom.ok ? .green : .orange)
+                ROMRows(emulator: emulator)
             }
             Section {
-                Picker("Memory", selection: $c.ramKB) {
-                    ForEach(Configuration.ramSizes, id: \.self) { kb in
+                Picker("Memory", selection: $emulator.configuration.ramKB) {
+                    ForEach(emulator.configuration.mac.ramSizes, id: \.self) { kb in
                         Text(kb % 1024 == 0 ? "\(kb / 1024) MB" : "2.5 MB").tag(kb)
                     }
                 }
                 Note("With more memory the Mac takes longer to start, because it tests all of it first.")
+                if emulator.configuration.ramKB > 8192 { Note("System 6 uses 8 MB at most.") }
             }
         }
     }
@@ -299,9 +324,11 @@ private struct FloppyPage: View {
 
     var body: some View {
         Page {
-            Picker("Drives", selection: $emulator.configuration.floppyDrives) {
-                Text("Internal").tag(1)
-                Text("Internal and external").tag(2)
+            if emulator.configuration.mac.maxFloppyDrives > 1 {
+                Picker("Drives", selection: $emulator.configuration.floppyDrives) {
+                    Text("Internal").tag(1)
+                    Text("Internal and external").tag(2)
+                }
             }
             ForEach(0..<emulator.configuration.floppyDrives, id: \.self) { i in
                 Section(i == 0 ? "Internal drive" : "External drive") {
@@ -315,10 +342,18 @@ private struct FloppyPage: View {
             }
             Section("New floppy") {
                 HStack {
+                    if emulator.configuration.mac.superDrive {
+                        Button("Create 1.44 MB disk…") {
+                            _ = Panels.create("Untitled.img", bytes: 1_474_560, emulator: emulator)
+                        }
+                    }
                     Button("Create 800K disk…") { _ = Panels.create("Untitled.img", bytes: 819_200, emulator: emulator) }
                     Button("Create 400K disk…") { _ = Panels.create("Untitled.img", bytes: 409_600, emulator: emulator) }
                 }
-                Note("The Mac offers to initialize a new disk when you insert it. Works with 400K and 800K images.")
+                Note("The Mac offers to initialize a new disk when you insert it.")
+                Note(
+                    emulator.configuration.mac.superDrive
+                        ? "Works with 400K, 800K and 1.44 MB images." : "Works with 400K and 800K images.")
             }
         }
     }
@@ -349,6 +384,9 @@ private struct HardDiskPage: View {
                 Button("Add an existing image…") {
                     if let url = Panels.open() { add(url) }
                 }
+                Button("Add a folder on this Mac…") {
+                    if let url = Panels.open(folder: true) { add(url, folder: true) }
+                }
                 HStack {
                     Picker("New disk", selection: $megabytes) {
                         ForEach([20, 40, 80, 160, 500], id: \.self) { Text("\($0) MB").tag($0) }
@@ -358,28 +396,37 @@ private struct HardDiskPage: View {
                         if let url = Panels.create("Macintosh HD.img", bytes: bytes, emulator: emulator) { add(url) }
                     }
                 }
-                Note("Initialize a new disk with Apple HD SC Setup, which is on the System 6 disk Utilities 1.")
+                Note(
+                    emulator.configuration.mac.quadra
+                        ? "Initialize a new disk with Drive Setup, which is on the Mac OS 8.1 CD in Utilities."
+                        : "Initialize a new disk with Apple HD SC Setup, which is on the System 6 disk Utilities 1.")
+                Note(
+                    "A folder shows up as a hard disk in the emulated Mac, ready to use, and files can go both ways. "
+                        + "If you add files to the folder while the Mac is running, drag its icon to the Mac's Trash. "
+                        + "It comes back with the new files. A folder cannot be the startup disk.")
             }
             .disabled(emulator.configuration.freeSCSIID == nil)
         }
     }
-    private func add(_ url: URL) {
+    private func add(_ url: URL, folder: Bool = false) {
         guard let id = emulator.configuration.freeSCSIID else { return }
         if emulator.configuration.hardDisks.contains(where: { $0.path == url.path }) {
             emulator.error = "\(url.lastPathComponent) is already in the list."
             return
         }
-        emulator.configuration.hardDisks.append(HardDisk(scsiID: id, path: url.path))
+        emulator.configuration.hardDisks.append(HardDisk(scsiID: id, path: url.path, folder: folder ? true : nil))
         emulator.configuration.hardDisks.sort { $0.scsiID < $1.scsiID }
     }
     private func row(_ disk: HardDisk) -> some View {
         HStack {
-            Image(systemName: "internaldrive")
+            Image(systemName: disk.folder == true ? "folder" : "internaldrive")
             Text((disk.path as NSString).lastPathComponent).lineLimit(1).truncationMode(.middle).help(disk.path)
             Spacer()
             Toggle("Read only", isOn: Binding(
                 get: { disk.readOnly }, set: { on in change(disk) { $0.readOnly = on } }))
                 .toggleStyle(.checkbox)
+                .fixedSize()
+            Text("SCSI ID").fixedSize()
             Picker("SCSI ID", selection: Binding(
                 get: { disk.scsiID }, set: { id in change(disk) { $0.scsiID = id } })) {
                 ForEach(0..<7, id: \.self) { id in
@@ -388,6 +435,7 @@ private struct HardDiskPage: View {
                     }
                 }
             }
+            .labelsHidden() // in a form, a picker with a label takes the whole row
             .fixedSize()
             Button("Remove") { emulator.configuration.hardDisks.removeAll { $0.id == disk.id } }
         }
@@ -396,6 +444,42 @@ private struct HardDiskPage: View {
         guard let i = emulator.configuration.hardDisks.firstIndex(where: { $0.id == disk.id }) else { return }
         edit(&emulator.configuration.hardDisks[i])
         emulator.configuration.hardDisks.sort { $0.scsiID < $1.scsiID }
+    }
+}
+
+private struct CDPage: View {
+    @ObservedObject var emulator: Emulator
+
+    var body: some View {
+        Page {
+            Section {
+                Toggle("CD-ROM drive", isOn: Binding(
+                    get: { emulator.configuration.hasCD }, set: { emulator.configuration.cdDrive = $0 }))
+                if emulator.configuration.hasCD {
+                    FileRow(
+                        title: "Disc at startup", path: emulator.configuration.cd ?? "",
+                        choose: { emulator.configuration.cd = $0.path },
+                        clear: { emulator.configuration.cd = nil })
+                }
+            }
+            if emulator.running?.hasCD == true {
+                Section {
+                    HStack {
+                        Text("In the drive now")
+                        Spacer()
+                        Text(emulator.cd.map { ($0 as NSString).lastPathComponent } ?? "Empty")
+                            .foregroundStyle(.secondary)
+                        Button("Insert…") {
+                            if let url = Panels.open() { emulator.insertCD(url) }
+                        }
+                        Button("Force eject") { emulator.ejectCD() }.disabled(emulator.cd == nil)
+                    }
+                }
+            }
+            Note("Works with images of data discs, such as .iso, .toast and .bin files. Music tracks do not play yet.")
+            Note("If a disc is in the drive, eject it in the Mac first. The next disc waits until then.")
+            Note("The Quadras start from a system CD by themselves. The Mac needs a CD-ROM driver for other discs.")
+        }
     }
 }
 
@@ -408,7 +492,9 @@ private struct DisplayPage: View {
                 Text("Fill the window").tag(Scaling.fit)
             }
             .pickerStyle(.radioGroup)
-            Note("Whole pixels keeps every Mac pixel the same size. The Mac's screen is 512 by 342 pixels.")
+            LabeledContent("Screen", value: c.mac.display)
+            Note("Whole pixels keeps every Mac pixel the same size.")
+            if c.mac.colour { Note("Choose the number of colours in the Mac's own Control Panel, under Monitors.") }
         }
     }
 }

@@ -5,26 +5,44 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define FRIDGE_WIDTH 512
-#define FRIDGE_HEIGHT 342
+#define FRIDGE_MAX_WIDTH 640
+#define FRIDGE_MAX_HEIGHT 480
 #define FRIDGE_AUDIO_RATE (7833600.0 / 352.0)
 
 typedef struct FridgeSession FridgeSession;
 
+typedef enum {
+    FridgeModelPlus = 1,
+    FridgeModelSE30 = 2,
+    FridgeModelIIci = 3,
+    FridgeModelQuadra800 = 4,
+    FridgeModelSE = 5,
+    FridgeModelSEFDHD = 6,
+    FridgeModelClassic = 7,
+    FridgeModelIIsi = 8,
+    FridgeModelQuadra700 = 9,
+    FridgeModelQuadra605 = 10,
+    FridgeModelQuadra840av = 11,
+} FridgeModel;
+
 typedef struct {
-    const char *path;
+    const char *path;             // a disk image, or a folder to show as a disk
     uint32_t scsi_id;
     bool read_only;
 } FridgeHardDisk;
 
 typedef struct {
-    const char *rom;
-    uint32_t ram_kb;              // 1024, 2048, 2560 or 4096
+    const char *rom;              // decides which Mac it is
+    uint32_t ram_kb;              // one of fridge_ram_sizes
     uint32_t floppy_drives;       // 1 or 2
     const FridgeHardDisk *hard_disks;
     size_t hard_disk_count;
     const char *pram;             // file for parameter RAM, or NULL
     uint32_t clock;               // seconds since 1904, local time
+    // Moves something the Mac deleted from a folder to the Trash, and says if
+    // that worked. Called on the engine's thread. NULL deletes it for good.
+    bool (*trash)(const char *path);
+    int32_t cd_id;                // SCSI ID of a CD-ROM drive, or -1 for none
 } FridgeConfig;
 
 typedef struct {
@@ -37,9 +55,16 @@ typedef struct {
     uint64_t hd_activity;         // changes with every hard disk command
     FridgeDriveStatus drives[2];
     uint8_t paused, halted;
+    uint8_t powered_off;          // the Mac has switched itself off
+    uint8_t cd_waiting;           // a disc waits for the CD-ROM drive
+    float acceleration;           // how many times as fast the processor runs
 } FridgeStatus;
 
-typedef enum { FridgeSpeedExact = 0, FridgeSpeedUnlimited = 1 } FridgeSpeed;
+typedef enum {
+    FridgeSpeedExact = 0,
+    FridgeSpeedUnlimited = 1,   // the whole Mac, without sound
+    FridgeSpeedAccelerated = 2, // only the processor
+} FridgeSpeed;
 
 // Start a Mac. Returns NULL and a message in `error` on failure.
 FridgeSession *fridge_start(const FridgeConfig *config, char *error, size_t error_size);
@@ -57,20 +82,29 @@ void fridge_speed(FridgeSession *, uint32_t speed);
 // Queues the disk if the drive is occupied.
 void fridge_insert(FridgeSession *, uint32_t drive, const char *path, bool read_only);
 void fridge_eject(FridgeSession *, uint32_t drive);
+// A disc image for the CD-ROM drive: one data track, 2048 bytes for each sector.
+void fridge_insert_cd(FridgeSession *, const char *path);
+void fridge_eject_cd(FridgeSession *);
 
-// Copy the picture, one byte per pixel (0 or 255), if it is newer than `seen`.
-// `pixels` holds FRIDGE_WIDTH * FRIDGE_HEIGHT bytes. Returns the frame number.
-uint64_t fridge_frame(FridgeSession *, uint64_t seen, uint8_t *pixels);
+// Copy the picture if it is newer than `seen`: red, green, blue and opacity bytes
+// for each pixel, rows without gaps. `pixels` has room for the largest picture.
+// Returns the frame number, 0 before the first.
+uint64_t fridge_frame(FridgeSession *, uint64_t seen, uint8_t *pixels, uint32_t *width, uint32_t *height);
 // Mono sound at FRIDGE_AUDIO_RATE. May be called from the audio thread.
 void fridge_audio(FridgeSession *, int16_t *samples, size_t count);
 FridgeStatus fridge_status(FridgeSession *);
 // Path of the image in a drive. False if the drive is empty.
 bool fridge_disk(FridgeSession *, uint32_t drive, char *path, size_t size);
+// The same for the CD-ROM drive.
+bool fridge_cd(FridgeSession *, char *path, size_t size);
 // The next message for the user. False if there is none.
 bool fridge_message(FridgeSession *, char *text, size_t size);
 
-// Name the ROM in `text`, or say what is wrong with it and return false.
-bool fridge_check_rom(const char *path, char *text, size_t size);
+// Name the ROM in `text` and return its FridgeModel, or say what is wrong with it
+// and return 0.
+uint32_t fridge_check_rom(const char *path, char *text, size_t size);
+// The memory sizes a model takes, in KB.
+const uint32_t *fridge_ram_sizes(uint32_t model, size_t *count);
 // Create an empty image. Fails if the file exists.
 bool fridge_create_image(const char *path, uint64_t bytes, char *error, size_t error_size);
 

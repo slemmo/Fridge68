@@ -1,6 +1,7 @@
-//! 400K and 800K disk images: raw sectors or DiskCopy 4.2.
+//! 400K, 800K, 720K and 1.44 MB disk images: raw sectors or DiskCopy 4.2.
 
 use crate::gcr::{self, Track};
+use crate::mfm;
 
 #[derive(Clone, Debug)]
 pub struct Floppy {
@@ -13,6 +14,9 @@ pub struct Floppy {
     pub write_protected: bool,
     pub modified: bool,
     tracks: Vec<Option<Track>>,
+    /// Sectors per track of an MFM disk, 0 for Apple's own format.
+    mfm: usize,
+    mfm_tracks: Vec<Option<Vec<u16>>>,
     dirty: Vec<bool>,
 }
 
@@ -23,18 +27,23 @@ fn be32(b: &[u8], at: usize) -> usize {
 impl Floppy {
     pub fn from_file(bytes: Vec<u8>) -> Result<Self, String> {
         let (data, tags, header) = match bytes.len() {
-            409_600 | 819_200 => (bytes, vec![], None),
+            409_600 | 819_200 | 737_280 | 1_474_560 => (bytes, vec![], None),
             n if n > 84 && bytes[82..84] == [1, 0] => {
                 let (d, t) = (be32(&bytes, 64), be32(&bytes, 68));
-                if n < 84 + d + t || !matches!(d, 409_600 | 819_200) {
-                    return Err(format!("DiskCopy image of {} KB: only 400K and 800K disks work in a Plus", d / 1024));
+                if n < 84 + d + t || !matches!(d, 409_600 | 819_200 | 737_280 | 1_474_560) {
+                    return Err(format!("DiskCopy image of an unknown size ({} KB)", d / 1024));
                 }
                 (bytes[84..84 + d].to_vec(), bytes[84 + d..84 + d + t].to_vec(), Some(bytes[..84].to_vec()))
             }
-            n => return Err(format!("not a 400K or 800K floppy image ({n} bytes)")),
+            n => return Err(format!("not a 400K, 800K, 720K or 1.44 MB floppy image ({n} bytes)")),
         };
         let sectors = data.len() / 512;
         let sides = if sectors == 800 { 1 } else { 2 };
+        let mfm = match sectors {
+            1440 => 9,
+            2880 => 18,
+            _ => 0,
+        };
         let mut tags = tags;
         tags.resize(sectors * gcr::TAG, 0);
         let format = match &header {
@@ -51,6 +60,8 @@ impl Floppy {
             write_protected: false,
             modified: false,
             tracks: vec![None; 160],
+            mfm,
+            mfm_tracks: vec![None; 160],
             dirty: vec![false; 160],
         })
     }
@@ -63,9 +74,7 @@ impl Floppy {
         let Some(h) = &self.header else { return self.data.clone() };
         let mut out = h.clone();
         let sum = |b: &[u8]| {
-            b.chunks_exact(2).fold(0u32, |s, w| {
-                s.wrapping_add(u16::from_be_bytes([w[0], w[1]]) as u32).rotate_right(1)
-            })
+            b.chunks_exact(2).fold(0u32, |s, w| s.wrapping_add(u16::from_be_bytes([w[0], w[1]]) as u32).rotate_right(1))
         };
         out[72..76].copy_from_slice(&sum(&self.data).to_be_bytes());
         let with_tags = be32(h, 68) != 0;
@@ -82,7 +91,7 @@ impl Floppy {
 
     /// The bits under a head, or None for the unused side of a 400K disk.
     pub fn track(&mut self, track: usize, side: usize) -> Option<&mut Track> {
-        if side >= self.sides || track >= 80 {
+        if side >= self.sides || track >= 80 || self.mfm != 0 {
             return None;
         }
         let i = track * 2 + side;
@@ -96,9 +105,55 @@ impl Floppy {
         }
         self.tracks[i].as_mut()
     }
+    /// Sectors per track of an MFM disk, 0 for a GCR one.
+    pub fn mfm_sectors(&self) -> usize {
+        self.mfm
+    }
+    pub fn mfm_track(&mut self, track: usize, side: usize) -> Option<&mut Vec<u16>> {
+        if self.mfm == 0 || track >= 80 {
+            return None;
+        }
+        let i = track * 2 + side;
+        let (n, data) = (self.mfm, &self.data);
+        Some(
+            self.mfm_tracks[i]
+                .get_or_insert_with(|| mfm::encode_track(track, side, n, |s| &data[(i * n + s) * 512..][..512])),
+        )
+    }
     fn block(&self, track: usize, side: usize, sector: usize) -> usize {
         let before: usize = (0..track).map(gcr::sectors_on).sum();
         before * self.sides + side * gcr::sectors_on(track) + sector
+    }
+    /// Where a sector is in the image, counted from 0 on its track.
+    fn place(&self, track: usize, side: usize, sector: usize) -> Option<usize> {
+        let on_track = if self.mfm != 0 { self.mfm } else { gcr::sectors_on(track.min(79)) };
+        (track < 80 && side < self.sides && sector < on_track).then(|| match self.mfm {
+            0 => self.block(track, side, sector),
+            n => (track * 2 + side) * n + sector,
+        })
+    }
+    /// The data of a sector, for a controller that works with whole ones.
+    pub fn sector(&mut self, track: usize, side: usize, sector: usize) -> Option<&[u8]> {
+        self.flush();
+        let b = self.place(track, side, sector)?;
+        Some(&self.data[b * 512..][..512])
+    }
+    /// Write one without tags. Nothing happens if the track has no such sector.
+    pub fn put_sector(&mut self, track: usize, side: usize, sector: usize, data: &[u8; 512]) {
+        self.flush();
+        let Some(b) = self.place(track, side, sector) else { return };
+        self.data[b * 512..][..512].copy_from_slice(data);
+        self.tags[b * 12..][..12].fill(0);
+        self.tracks[track * 2 + side] = None;
+        self.mfm_tracks[track * 2 + side] = None;
+        self.modified = true;
+    }
+    pub fn sides(&self) -> usize {
+        self.sides
+    }
+    /// The format byte in the address of each GCR sector.
+    pub fn format(&self) -> u8 {
+        self.format
     }
     pub fn touched(&mut self, track: usize, side: usize) {
         self.dirty[track * 2 + side] = true;
@@ -111,6 +166,14 @@ impl Floppy {
                 continue;
             }
             let (track, side) = (i / 2, i % 2);
+            if let Some(cells) = &self.mfm_tracks[i] {
+                for (t, h, n, data) in mfm::decode_track(cells) {
+                    if (t as usize, h as usize) == (track, side) && (1..=self.mfm).contains(&(n as usize)) {
+                        self.data[(i * self.mfm + n as usize - 1) * 512..][..512].copy_from_slice(&data);
+                    }
+                }
+                continue;
+            }
             for s in self.tracks[i].as_ref().map(Track::decode).unwrap_or_default() {
                 if s.track == track && s.side == side && s.number < gcr::sectors_on(track) {
                     let b = self.block(track, side, s.number);

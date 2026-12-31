@@ -1,0 +1,126 @@
+import CFridge
+import Foundation
+
+/// The Macs the engine can emulate. The ROM file decides which one runs.
+enum MacModel: UInt32, Codable, CaseIterable, Identifiable {
+    case plus = 1
+    case se = 5
+    case seFDHD = 6
+    case classic = 7
+    case se30 = 2
+    case iisi = 8
+    case iici = 3
+    case quadra605 = 10
+    case quadra700 = 9
+    case quadra800 = 4
+    case quadra840av = 11
+
+    var id: UInt32 { rawValue }
+    var name: String {
+        switch self {
+        case .plus: "Macintosh Plus"
+        case .se: "Macintosh SE"
+        case .seFDHD: "Macintosh SE FDHD"
+        case .classic: "Macintosh Classic"
+        case .se30: "Macintosh SE/30"
+        case .iisi: "Macintosh IIsi"
+        case .iici: "Macintosh IIci"
+        case .quadra605: "Quadra 605"
+        case .quadra700: "Quadra 700"
+        case .quadra800: "Quadra 800"
+        case .quadra840av: "Quadra 840AV"
+        }
+    }
+    var processor: String {
+        switch self {
+        case .plus, .se, .seFDHD, .classic: "68000 at 7.83 MHz"
+        case .se30: "68030 at 15.67 MHz, with 68882"
+        case .iisi: "68030 at 20 MHz, with 68882"
+        case .iici: "68030 at 25 MHz, with 68882"
+        case .quadra605: "68LC040 at 25 MHz, without floating point"
+        case .quadra700: "68040 at 25 MHz"
+        case .quadra800: "68040 at 33 MHz"
+        case .quadra840av: "68040 at 40 MHz"
+        }
+    }
+    /// The size of its screen in pixels.
+    var screen: (width: Int, height: Int) { colour ? (640, 480) : (512, 342) }
+    var colour: Bool { self == .iisi || self == .iici || quadra }
+    var quadra: Bool {
+        switch self {
+        case .quadra605, .quadra700, .quadra800, .quadra840av: true
+        default: false
+        }
+    }
+    var display: String {
+        colour
+            ? "13-inch colour monitor, 640 by 480 pixels, up to 256 colours"
+            : "Built-in black and white screen, 512 by 342 pixels"
+    }
+    /// Takes 1.44 MB floppies.
+    var superDrive: Bool { self != .plus && self != .se }
+    var maxFloppyDrives: Int { quadra ? 1 : 2 }
+    var romKB: Int {
+        switch self {
+        case .plus: 128
+        case .se, .seFDHD, .se30: 256
+        case .classic, .iisi, .iici: 512
+        case .quadra605, .quadra700, .quadra800: 1024
+        case .quadra840av: 2048
+        }
+    }
+    var ramSizes: [Int] {
+        var count = 0
+        let sizes = fridge_ram_sizes(rawValue, &count)
+        return UnsafeBufferPointer(start: sizes, count: count).map { Int($0) }
+    }
+    /// The most that System 6 can use. The Quadras need System 7.
+    var usualRAM: Int {
+        switch self {
+        case .plus, .se, .seFDHD, .classic: 4096
+        case .iisi: 9216
+        case .se30, .iici: 8192
+        case .quadra605, .quadra700: 20480
+        case .quadra800, .quadra840av: 32768
+        }
+    }
+}
+
+/// What a ROM file turned out to be.
+struct ROMCheck: Equatable {
+    var path: String
+    var model: MacModel?
+    var message: String
+}
+
+/// Remembers which ROM file belongs to which Mac.
+enum ROMFiles {
+    private static let key = "ROM files"
+
+    static func remember(_ rom: ROMCheck) {
+        guard let model = rom.model else { return }
+        var known = UserDefaults.standard.dictionary(forKey: key) as? [String: String] ?? [:]
+        known["\(model.rawValue)"] = rom.path
+        UserDefaults.standard.set(known, forKey: key)
+    }
+    /// The ROM last used for a Mac, or one that lies in the same folder as
+    /// another known ROM. Reads files, so call it in the background.
+    static func find(_ model: MacModel, near path: String) -> ROMCheck? {
+        let known = UserDefaults.standard.dictionary(forKey: key) as? [String: String] ?? [:]
+        if let path = known["\(model.rawValue)"] {
+            let rom = Emulator.checkROM(path)
+            if rom.model == model { return rom }
+        }
+        let folders = Set(([path] + known.values).filter { !$0.isEmpty }.map { ($0 as NSString).deletingLastPathComponent })
+        for folder in folders.sorted() {
+            let files = (try? FileManager.default.contentsOfDirectory(
+                at: URL(fileURLWithPath: folder), includingPropertiesForKeys: [.fileSizeKey])) ?? []
+            for file in files.sorted(by: { $0.path < $1.path })
+            where (try? file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize == model.romKB * 1024 {
+                let rom = Emulator.checkROM(file.path)
+                if rom.model == model { return rom }
+            }
+        }
+        return nil
+    }
+}

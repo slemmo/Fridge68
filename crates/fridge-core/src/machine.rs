@@ -1,0 +1,129 @@
+//! What every emulated Mac offers to the program around it.
+
+use crate::iwm::Drive;
+use crate::rtc::Rtc;
+use crate::scsi::Scsi;
+
+/// A finished picture. Pixels are packed from the top bit down.
+pub struct Picture<'a> {
+    pub width: usize,
+    pub height: usize,
+    /// Bits per pixel: 1, 2, 4 or 8 with a palette; 16 (five bits a colour) or
+    /// 32 (the last three bytes) without.
+    pub depth: usize,
+    pub row_bytes: usize,
+    pub pixels: &'a [u8],
+    /// Red, green and blue of each pixel value.
+    pub palette: &'a [[u8; 3]],
+}
+
+fn rgb555(hi: u8, lo: u8) -> [u8; 3] {
+    let v = (hi as u16) << 8 | lo as u16;
+    [10, 5, 0].map(|s| {
+        let c = (v >> s & 31) as u8;
+        c << 3 | c >> 2
+    })
+}
+
+pub const BLACK_ON_WHITE: [[u8; 3]; 2] = [[255; 3], [0; 3]];
+
+impl Picture<'_> {
+    /// One line as red, green, blue and 255.
+    pub fn rgba_line(&self, y: usize, out: &mut [[u8; 4]]) {
+        let row = &self.pixels[y * self.row_bytes..];
+        let out = &mut out[..self.width];
+        let rgba = |[r, g, b]: [u8; 3]| [r, g, b, 255];
+        match self.depth {
+            16 | 32 => {
+                for (p, v) in out.iter_mut().zip(row.chunks_exact(self.depth / 8)) {
+                    *p = rgba(if self.depth == 16 { rgb555(v[0], v[1]) } else { [v[1], v[2], v[3]] });
+                }
+            }
+            d => {
+                for (group, &b) in out.chunks_mut(8 / d).zip(row) {
+                    for (i, p) in group.iter_mut().enumerate() {
+                        *p = rgba(self.palette[(b << (i * d) >> (8 - d)) as usize]);
+                    }
+                }
+            }
+        }
+    }
+    pub fn rgb(&self, x: usize, y: usize) -> [u8; 3] {
+        let i = y * self.row_bytes + x * self.depth / 8;
+        if self.depth > 8 {
+            let v = &self.pixels[i..];
+            return if self.depth == 16 { rgb555(v[0], v[1]) } else { [v[1], v[2], v[3]] };
+        }
+        let b = self.pixels[i];
+        let v = b << (x * self.depth & 7) >> (8 - self.depth);
+        self.palette[v as usize]
+    }
+}
+
+pub trait Machine: Send {
+    fn clock_hz(&self) -> u64;
+    /// Clocks since power-on.
+    fn now(&self) -> u64;
+    /// Pictures finished since power-on.
+    fn frames(&self) -> u64;
+    /// Clocks from one picture to the next.
+    fn frame_clocks(&self) -> u64;
+    fn instructions(&self) -> u64;
+    /// Accelerate the processor: see `pace`.
+    fn set_pace(&mut self, step: u32);
+    /// Run one processor instruction.
+    fn step(&mut self);
+    /// Run until the next vertical blanking.
+    fn run_frame(&mut self);
+    /// Run some instructions, but stop as soon as `frames` is not `frame` any
+    /// more. True if that happened.
+    fn run_part(&mut self, frame: u64, steps: u32) -> bool {
+        for _ in 0..steps {
+            if self.frames() != frame {
+                return true;
+            }
+            self.step();
+        }
+        self.frames() != frame
+    }
+    /// The programmer's switch reset button.
+    fn reset(&mut self);
+    /// The programmer's interrupt button.
+    fn interrupt(&mut self, down: bool);
+    /// The processor has given up after a fault inside a fault.
+    fn halted(&self) -> bool;
+    /// The Mac has switched itself off.
+    fn powered_off(&self) -> bool {
+        false
+    }
+
+    fn picture(&self) -> Picture<'_>;
+    /// Signed samples at 22,255 Hz since last taken.
+    fn audio(&mut self) -> &mut Vec<i16>;
+
+    /// `code` is a Mac virtual key code.
+    fn key(&mut self, code: u8, down: bool);
+    /// Relative movement in mouse counts.
+    fn move_mouse(&mut self, dx: i32, dy: i32);
+    /// Mouse movement that has not reached the Mac yet.
+    fn mouse_pending(&self) -> bool;
+    fn set_button(&mut self, down: bool);
+    /// Let go of every key and the mouse button.
+    fn release_input(&mut self);
+
+    fn drives(&mut self) -> &mut [Drive; 2];
+    fn scsi(&mut self) -> &mut Scsi;
+    fn rtc(&mut self) -> &mut Rtc;
+
+    // For debugging.
+    fn ram(&self) -> &[u8];
+    /// Memory from an address that the running program would use.
+    fn ram_at(&mut self, addr: u32) -> &[u8] {
+        &self.ram()[addr as usize..]
+    }
+    fn pc(&self) -> u32;
+    /// The instruction word at the program counter, if it can be read without
+    /// side effects.
+    fn opcode(&self) -> Option<u16>;
+    fn describe(&self) -> String;
+}

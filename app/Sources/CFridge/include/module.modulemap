@@ -1,0 +1,4 @@
+module CFridge {
+    header "CFridge.h"
+    export *
+}

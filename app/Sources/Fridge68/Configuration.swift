@@ -4,6 +4,8 @@ struct HardDisk: Codable, Equatable, Identifiable {
     var scsiID: Int
     var path: String
     var readOnly = false
+    /// The path is a folder, not a disk image. Missing in older files.
+    var folder: Bool?
     var id: Int { scsiID }
 }
 
@@ -15,6 +17,7 @@ struct Floppy: Codable, Equatable {
 enum MachineSpeed: Int, Codable {
     case exact = 0
     case unlimited = 1
+    case accelerated = 2
 }
 
 enum Scaling: String, Codable, CaseIterable {
@@ -27,21 +30,45 @@ struct Configuration: Codable, Equatable {
     /// Names the file with the Mac's parameter RAM.
     var id = UUID()
     var name = "Macintosh Plus"
+    /// Follows the ROM. Missing in files from before there was a choice.
+    var model: MacModel?
     var rom = ""
     var ramKB = 4096
     var floppyDrives = 1
     var floppies = [Floppy(), Floppy()]
     var hardDisks: [HardDisk] = []
+    /// Missing in files from before there was a CD-ROM drive.
+    var cdDrive: Bool?
+    var cd: String?
     var speed = MachineSpeed.exact
     var scaling = Scaling.whole
     var volume = 0.7
     var mouseSpeed = 1.0
 
-    static let ramSizes = [1024, 2048, 2560, 4096]
+    var mac: MacModel { model ?? .plus }
 
-    /// The lowest SCSI ID that is not taken. 7 is the Mac itself.
+    /// Change to another Mac, keeping what fits it.
+    mutating func become(_ new: MacModel) {
+        if model != new {
+            if MacModel.allCases.contains(where: { $0.name == name }) { name = new.name }
+            if mac != new { ramKB = new.usualRAM }
+            model = new
+        }
+        if !new.ramSizes.contains(ramKB) { ramKB = new.usualRAM }
+        floppyDrives = min(floppyDrives, new.maxFloppyDrives)
+    }
+
+    /// Unless the user has chosen, only the Quadras have one.
+    var hasCD: Bool { cdDrive ?? mac.quadra }
+    /// Apple's CD-ROM drives use 3. Another one if a hard disk has it.
+    var cdSCSIID: Int? {
+        guard hasCD else { return nil }
+        return [3, 6, 5, 4, 2, 1, 0].first { id in !hardDisks.contains { $0.scsiID == id } }
+    }
+    /// A SCSI ID for a new hard disk. 7 is the Mac itself.
     var freeSCSIID: Int? {
-        (0...6).first { id in !hardDisks.contains { $0.scsiID == id } }
+        guard hardDisks.count < (hasCD ? 6 : 7) else { return nil }
+        return [0, 1, 2, 4, 5, 6, 3].first { id in !hardDisks.contains { $0.scsiID == id } }
     }
 }
 
@@ -64,7 +91,10 @@ enum ConfigurationStore {
         return folder.appendingPathComponent("Configurations").appendingPathComponent(String(safe) + ".json")
     }
     static func parameterRAM(_ configuration: Configuration) -> URL {
-        folder.appendingPathComponent("Parameter RAM").appendingPathComponent(configuration.id.uuidString)
+        // Each model keeps different things there.
+        let model = configuration.mac == .plus ? "" : "-\(configuration.mac)"
+        return folder.appendingPathComponent("Parameter RAM")
+            .appendingPathComponent(configuration.id.uuidString + model)
     }
 
     static func names() -> [String] {

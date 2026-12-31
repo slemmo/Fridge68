@@ -9,6 +9,13 @@ private func text<R>(_ fill: (UnsafeMutablePointer<CChar>, Int) -> R) -> (R, Str
     return (result, String(cString: buffer))
 }
 
+/// Called by the engine, on its own thread.
+private func moveToTrash(_ path: UnsafePointer<CChar>?) -> Bool {
+    guard let path else { return false }
+    let url = URL(fileURLWithPath: String(cString: path))
+    return (try? FileManager.default.trashItem(at: url, resultingItemURL: nil)) != nil
+}
+
 struct EmulatorError: LocalizedError {
     let errorDescription: String?
     init(_ message: String) { errorDescription = message }
@@ -36,7 +43,9 @@ final class Session {
                     disks.withUnsafeBufferPointer { disks in
                         var config = FridgeConfig(
                             rom: rom, ram_kb: UInt32(c.ramKB), floppy_drives: UInt32(c.floppyDrives),
-                            hard_disks: disks.baseAddress, hard_disk_count: disks.count, pram: pram, clock: clock)
+                            hard_disks: disks.baseAddress, hard_disk_count: disks.count, pram: pram, clock: clock,
+                            trash: moveToTrash,
+                            cd_id: Int32(c.cdSCSIID ?? -1))
                         return fridge_start(&config, error, size)
                     }
                 }
@@ -93,20 +102,35 @@ final class Emulator: ObservableObject {
     @Published private(set) var running: Configuration?
     @Published private(set) var status = FridgeStatus()
     @Published private(set) var disks: [String?] = [nil, nil]
+    @Published private(set) var cd: String?
     @Published private(set) var hardDiskLight = false
     @Published private(set) var paused = false
     @Published var error: String?
 
+    /// What the chosen ROM file is. Nil while it is being read.
+    @Published private(set) var rom: ROMCheck?
+    /// Called when the Mac has switched itself off.
+    var switchedOff: () -> Void = {}
+
     private var timer: Timer?
+
+    init() { identifyROM() }
 
     /// Hardware settings that only a restart brings into effect.
     var needsRestart: Bool {
         guard let r = running else { return false }
         let c = configuration
         return r.rom != c.rom || r.ramKB != c.ramKB || r.floppyDrives != c.floppyDrives || r.hardDisks != c.hardDisks
+            || r.cdSCSIID != c.cdSCSIID
     }
 
     func start() {
+        let rom = Self.checkROM(configuration.rom)
+        adopt(rom)
+        guard rom.model != nil else {
+            error = rom.message
+            return
+        }
         stop()
         do {
             let s = try Session(configuration)
@@ -115,6 +139,7 @@ final class Emulator: ObservableObject {
             for (i, f) in configuration.floppies.prefix(configuration.floppyDrives).enumerated() where !f.path.isEmpty {
                 fridge_insert(s.handle, UInt32(i), f.path, f.readOnly)
             }
+            if configuration.hasCD, let cd = configuration.cd, !cd.isEmpty { fridge_insert_cd(s.handle, cd) }
             session = s
             running = configuration
             ConfigurationStore.saveLastUsed(configuration)
@@ -137,6 +162,7 @@ final class Emulator: ObservableObject {
         paused = false
         status = FridgeStatus()
         disks = [nil, nil]
+        cd = nil
         hardDiskLight = false
     }
 
@@ -151,13 +177,53 @@ final class Emulator: ObservableObject {
             return present ? path : nil
         }
         if names != disks { disks = names }
+        let (loaded, disc) = text { fridge_cd(h, $0, $1) }
+        if cd != (loaded ? disc : nil) { cd = loaded ? disc : nil }
         if error == nil {
             let (any, message) = text { fridge_message(h, $0, $1) }
             if any { error = message }
         }
+        if new.powered_off != 0 {
+            stop()
+            switchedOff()
+        }
+    }
+
+    /// Look at the chosen ROM in the background, because macOS can hold up the
+    /// first access to a drive until the user allows it.
+    private func identifyROM() {
+        rom = nil
+        let path = configuration.rom
+        Task {
+            let result = await Task.detached { Self.checkROM(path) }.value
+            if configuration.rom == path { adopt(result) }
+        }
+    }
+    private func adopt(_ result: ROMCheck) {
+        rom = result
+        if let model = result.model {
+            ROMFiles.remember(result)
+            var c = configuration
+            c.become(model)
+            if c != configuration { configuration = c }
+        }
+    }
+    /// Switch to another Mac, with a ROM for it if one can be found.
+    func choose(_ model: MacModel) {
+        guard model != configuration.mac || rom?.model != model else { return }
+        let old = configuration.rom
+        var c = configuration
+        c.become(model)
+        c.rom = ""
+        configuration = c
+        Task {
+            let found = await Task.detached { ROMFiles.find(model, near: old) }.value
+            if let found, configuration.mac == model, configuration.rom.isEmpty { configuration.rom = found.path }
+        }
     }
 
     private func apply(old: Configuration) {
+        if old.rom != configuration.rom { identifyROM() }
         guard let s = session else { return }
         if old.volume != configuration.volume { s.setVolume(configuration.volume) }
         if old.speed != configuration.speed { fridge_speed(s.handle, UInt32(configuration.speed.rawValue)) }
@@ -181,15 +247,18 @@ final class Emulator: ObservableObject {
     }
     func eject(_ drive: Int) { if let s = session { fridge_eject(s.handle, UInt32(drive)) } }
 
-    /// The ROM's name, or what is wrong with it.
-    static func checkROM(_ path: String) -> (ok: Bool, message: String) {
-        if path.isEmpty { return (false, "Choose your Mac Plus ROM file.") }
-        let (ok, message) = text { fridge_check_rom(path, $0, $1) }
-        return (ok, message)
+    func insertCD(_ url: URL) { if let s = session { fridge_insert_cd(s.handle, url.path) } }
+    func ejectCD() { if let s = session { fridge_eject_cd(s.handle) } }
+
+    /// Which Mac a ROM is for and its name, or what is wrong with it.
+    nonisolated static func checkROM(_ path: String) -> ROMCheck {
+        if path.isEmpty { return ROMCheck(path: path, message: "Choose the ROM file of your Mac.") }
+        let (model, message) = text { fridge_check_rom(path, $0, $1) }
+        return ROMCheck(path: path, model: MacModel(rawValue: model), message: message)
     }
     /// Whether the running Mac uses this file.
     func isInUse(_ path: String) -> Bool {
-        disks.contains(path) || (running?.hardDisks.contains { $0.path == path } ?? false)
+        disks.contains(path) || cd == path || (running?.hardDisks.contains { $0.path == path } ?? false)
     }
     /// Create an empty image, replacing a file the user agreed to replace.
     func createImage(_ url: URL, bytes: UInt64) -> Bool {

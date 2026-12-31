@@ -1,28 +1,43 @@
 //! Boots a Mac without a window. A script of timed actions drives the mouse
 //! and keyboard and saves screenshots, which makes boots testable anywhere.
 
-use fridge_core::disk::FileDisk;
+use fridge_core::cdrom::{self, Cdrom};
+use fridge_core::disk::{Disk, FileDisk};
 use fridge_core::floppy::Floppy;
-use fridge_core::plus::{CLOCK_HZ, HEIGHT, WIDTH};
-use fridge_core::MacPlus;
+use fridge_core::folder::{self, FolderDisk};
+use fridge_core::machine::{Machine, Picture};
+use fridge_core::Model;
 use std::path::{Path, PathBuf};
 
 const USAGE: &str = "\
 usage: fridge68 --rom FILE [options]
 
-  --ram MB            1, 2, 2.5 or 4 (default 4)
+The ROM decides which Mac this is: Plus, SE, SE FDHD, Classic, SE/30, IIsi,
+IIci or Quadra 605, 700, 800 or 840AV.
+
+  --ram MB            1, 2, 2.5 or 4 (default 4); up to 128 in the SE/30 and
+                      IIci, 8 to 136 in the Quadra 800,
+                      8 to 128 in the Quadra 840AV
+  --accelerate N      processor N times as fast; everything else as usual
   --floppy FILE       disk in the internal drive (repeat for the external one)
   --hd ID=FILE        SCSI hard disk image, opened read-only unless --write
-  --write             let the Mac change the disk image files
+  --folder ID=DIR     a folder as a SCSI hard disk, read-only unless --write
+  --cd FILE           disc in a CD-ROM drive, with SCSI ID 3
+  --write             let the Mac change the disk image files and folders. What
+                      it deletes from a folder is gone for good
   --seconds N         emulated time to run (default 30)
   --out DIR           where screenshots go (default .)
   --wav FILE          save the sound
   --do T:ACTION       at T seconds: shot=NAME, move=DX,DY, click, down, up,
                       key=CODE, keydown=CODE, keyup=CODE (Mac key codes),
-                      floppy=FILE (insert into the internal drive)
+                      to=X,Y (mouse), floppy=FILE (insert into the internal
+                      drive), wait=SECONDS
+  --interactive       after --seconds, take actions from standard input, one on
+                      a line, until it ends
   --state             print the machine state at the end
   --peek ADDR,LEN     dump memory at the end (hexadecimal)
   --trace N           print the last N instruction addresses at the end
+  --traps T           print every system call from T seconds on
 ";
 
 fn fail(m: impl std::fmt::Display) -> ! {
@@ -41,9 +56,12 @@ fn open_floppy(p: &str, write: bool) -> Floppy {
 fn main() {
     let mut args = std::env::args().skip(1);
     let (mut rom, mut ram, mut seconds) = (None, 4.0f64, 30.0f64);
-    let (mut floppies, mut disks, mut actions) = (vec![], vec![], vec![]);
+    let (mut floppies, mut disks, mut cds, mut actions) = (vec![], vec![], vec![], vec![]);
+    let mut interactive = false;
     let (mut write, mut state, mut trace, mut wav) = (false, false, 0usize, None);
     let mut peeks = vec![];
+    let mut accelerate = 1.0f64;
+    let mut traps = f64::INFINITY;
     let mut out = PathBuf::from(".");
     while let Some(a) = args.next() {
         let mut val = || args.next().unwrap_or_else(|| fail(format!("{a} needs a value\n{USAGE}")));
@@ -51,12 +69,14 @@ fn main() {
             "--rom" => rom = Some(val()),
             "--ram" => ram = val().parse().unwrap_or_else(|_| fail("bad --ram")),
             "--floppy" => floppies.push(val()),
-            "--hd" => {
+            "--hd" | "--folder" => {
                 let v = val();
-                let (id, f) = v.split_once('=').unwrap_or_else(|| fail("--hd wants ID=FILE"));
+                let (id, f) = v.split_once('=').unwrap_or_else(|| fail(format!("{a} wants ID=PATH")));
                 let id = id.parse::<usize>().ok().filter(|&i| i < 7).unwrap_or_else(|| fail("SCSI IDs are 0 to 6"));
-                disks.push((id, f.to_string()));
+                disks.push((id, f.to_string(), a == "--folder"));
             }
+            "--cd" => cds.push(val()),
+            "--accelerate" => accelerate = val().parse().unwrap_or_else(|_| fail("bad --accelerate")),
             "--write" => write = true,
             "--seconds" => seconds = val().parse().unwrap_or_else(|_| fail("bad --seconds")),
             "--out" => out = val().into(),
@@ -67,25 +87,46 @@ fn main() {
                 actions.push((t.parse::<f64>().unwrap_or_else(|_| fail("bad time in --do")), act.to_string()));
             }
             "--state" => state = true,
+            "--interactive" => interactive = true,
             "--peek" => {
                 let v = val();
                 let mut n = v.split(',').map(|h| usize::from_str_radix(h, 16).unwrap_or_else(|_| fail("bad --peek")));
                 peeks.push((n.next().unwrap_or(0), n.next().unwrap_or(16)));
             }
             "--trace" => trace = val().parse().unwrap_or_else(|_| fail("bad --trace")),
+            "--traps" => traps = val().parse().unwrap_or_else(|_| fail("bad --traps")),
             "--help" | "-h" => return print!("{USAGE}"),
             _ => fail(format!("unknown option {a}\n{USAGE}")),
         }
     }
     let rom = load(&rom.unwrap_or_else(|| fail(USAGE)));
-    let mut mac = MacPlus::new(rom, (ram * 1048576.0) as usize).unwrap_or_else(|e| fail(e));
+    let ram = (ram * 1048576.0) as usize;
+    let (model, _) = Model::of_rom(&rom).unwrap_or_else(|e| fail(e));
+    let mut mac = model.build(rom, ram).unwrap_or_else(|e| fail(e));
+    let mac = &mut *mac;
+    mac.set_pace((fridge_core::pace::EXACT as f64 / accelerate) as u32);
+    let clock_hz = mac.clock_hz();
     for (i, f) in floppies.iter().take(2).enumerate() {
-        mac.bus.iwm.drives[i].connected = true;
-        mac.bus.iwm.drives[i].disk = Some(open_floppy(f, write));
+        mac.drives()[i].connected = true;
+        mac.drives()[i].disk = Some(open_floppy(f, write));
     }
-    for (id, f) in &disks {
-        let d = FileDisk::open(Path::new(f), !write).unwrap_or_else(|e| fail(format!("{f}: {e}")));
-        mac.bus.scsi.attach(*id, Box::new(d));
+    floppies.resize(2, String::new());
+    for (id, f, folder) in &disks {
+        let path = Path::new(f);
+        let d: Box<dyn Disk> = if *folder {
+            let options = folder::Options { read_only: !write, ..Default::default() };
+            Box::new(FolderDisk::open(path, options).unwrap_or_else(|e| fail(e)))
+        } else {
+            Box::new(FileDisk::open(path, !write).unwrap_or_else(|e| fail(format!("{f}: {e}"))))
+        };
+        mac.scsi().attach(*id, d);
+    }
+
+    for f in &cds {
+        let d = cdrom::open(Path::new(f)).unwrap_or_else(|e| fail(format!("{f}: {e}")));
+        let mut drive = Cdrom::new(None);
+        drive.insert(d);
+        mac.scsi().cdroms[3] = Some(drive);
     }
 
     actions.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -93,78 +134,121 @@ fn main() {
     let started = std::time::Instant::now();
     let mut sound = vec![];
     let mut ring = std::collections::VecDeque::new();
-    let end = (seconds * CLOCK_HZ as f64) as u64;
-    while mac.bus.now < end {
-        while let Some((_, act)) = actions.next_if(|a| a.0 * CLOCK_HZ as f64 <= mac.bus.now as f64) {
-            perform(&mut mac, &act, &out, write);
+    let end = (seconds * clock_hz as f64) as u64;
+    while mac.now() < end {
+        while let Some((_, act)) = actions.next_if(|a| a.0 * clock_hz as f64 <= mac.now() as f64) {
+            if let Some(f) = act.strip_prefix("floppy=") {
+                floppies[0] = f.to_string();
+            }
+            perform(mac, &act, &out, write);
         }
-        if trace > 0 {
-            let f = mac.bus.frames;
-            while mac.bus.frames == f {
+        if mac.now() as f64 >= traps * clock_hz as f64 {
+            let f = mac.frames();
+            while mac.frames() == f {
+                if let Some(op) = mac.opcode().filter(|op| op >> 12 == 10) {
+                    println!("{:.4} {:08x}: {op:04x}", mac.now() as f64 / clock_hz as f64, mac.pc());
+                }
+                mac.step();
+            }
+        } else if trace > 0 {
+            let f = mac.frames();
+            while mac.frames() == f {
                 if ring.len() == trace {
                     ring.pop_front();
                 }
-                ring.push_back((mac.cpu.instruction_address(), mac.cpu.ir));
-                mac.cpu.step(&mut mac.bus);
+                ring.push_back(mac.pc());
+                mac.step();
             }
         } else {
             mac.run_frame();
         }
         if wav.is_some() {
-            sound.append(&mut mac.bus.audio);
+            sound.append(mac.audio());
         } else {
-            mac.bus.audio.clear();
+            mac.audio().clear();
+        }
+        if mac.powered_off() {
+            eprintln!("[{:.2}s] the Mac has switched itself off", mac.now() as f64 / clock_hz as f64);
+            break;
+        }
+        if mac.frames() % 60 == 0 {
+            sync(mac, false);
         }
         for d in 0..2 {
-            if mac.bus.iwm.drives[d].ejected.take().is_some() {
-                eprintln!("[{:.2}s] drive {d}: disk ejected", mac.bus.now as f64 / CLOCK_HZ as f64);
+            if let Some(disk) = mac.drives()[d].ejected.take() {
+                save_floppy(&floppies[d], disk);
+                eprintln!("[{:.2}s] drive {d}: disk ejected", mac.now() as f64 / clock_hz as f64);
             }
         }
     }
+    if interactive {
+        for line in std::io::stdin().lines().map_while(Result::ok) {
+            for act in line.split_whitespace() {
+                perform(mac, act, &out, write);
+                mac.audio().clear();
+            }
+            println!("[{:.2}s] {line}", mac.now() as f64 / clock_hz as f64);
+        }
+    }
+    sync(mac, true);
+    let seconds = mac.now() as f64 / clock_hz as f64;
     let took = started.elapsed().as_secs_f64();
     eprintln!(
-        "{seconds} emulated seconds in {took:.2} s ({:.0}x), {:.2} MIPS emulated",
+        "{seconds:.0} emulated seconds in {took:.2} s ({:.0}x), {:.2} MIPS emulated",
         seconds / took,
-        mac.cpu.instructions as f64 / seconds / 1e6
+        mac.instructions() as f64 / seconds / 1e6
     );
-    for (a, op) in ring {
-        println!("{a:06x}: {op:04x}");
+    for a in ring {
+        println!("{a:08x}");
     }
     if state {
-        let c = &mac.cpu;
-        println!("pc {:06x} sr {:04x} halted {} stopped {}", c.instruction_address(), c.sr(), c.is_halted(), c.is_stopped());
-        println!("d {:08x?}\na {:08x?}", c.d, c.a);
-        for (i, d) in mac.bus.iwm.drives.iter().enumerate() {
+        println!("{}", mac.describe());
+        for (i, d) in mac.drives().iter().enumerate() {
             println!("drive {i}: track {} motor {} disk {}", d.track_number(), d.motor_on(), d.disk.is_some());
         }
     }
     for (a, n) in peeks {
-        let ram = mac.bus.ram();
-        println!("{a:06x}: {:02x?}", &ram[a.min(ram.len())..(a + n).min(ram.len())]);
+        let ram = mac.ram_at(a as u32);
+        println!("{a:06x}: {:02x?}", &ram[..n.min(ram.len())]);
     }
     if let Some(p) = wav {
         std::fs::write(&p, wav_file(&sound)).unwrap_or_else(|e| fail(format!("{p}: {e}")));
     }
-    if write {
-        for (i, f) in floppies.iter().take(2).enumerate() {
-            if let Some(d) = mac.bus.iwm.drives[i].disk.as_mut().filter(|d| d.modified) {
-                std::fs::write(f, d.to_file()).unwrap_or_else(|e| fail(format!("{f}: {e}")));
-            }
+    for (i, f) in floppies.iter().enumerate() {
+        if let Some(d) = mac.drives()[i].disk.take() {
+            save_floppy(f, d);
         }
     }
 }
 
-fn perform(mac: &mut MacPlus, act: &str, out: &Path, write: bool) {
+/// Save changes to the hard disks, and pass on what they have to say.
+fn sync(mac: &mut dyn Machine, last: bool) {
+    let time = mac.now() as f64 / mac.clock_hz() as f64;
+    for t in mac.scsi().targets.iter_mut().flatten() {
+        for m in t.disk.sync(last) {
+            eprintln!("[{time:.2}s] {m}");
+        }
+    }
+}
+
+fn save_floppy(f: &str, mut d: Floppy) {
+    if d.modified && !d.write_protected {
+        std::fs::write(f, d.to_file()).unwrap_or_else(|e| fail(format!("{f}: {e}")));
+    }
+}
+
+fn perform(mac: &mut dyn Machine, act: &str, out: &Path, write: bool) {
     let (name, arg) = act.split_once('=').unwrap_or((act, ""));
     let code = || {
         let a = arg.trim_start_matches("0x");
-        u8::from_str_radix(a, if a.len() < arg.len() { 16 } else { 10 }).unwrap_or_else(|_| fail(format!("bad key {arg}")))
+        u8::from_str_radix(a, if a.len() < arg.len() { 16 } else { 10 })
+            .unwrap_or_else(|_| fail(format!("bad key {arg}")))
     };
-    let wait = |mac: &mut MacPlus, frames| (0..frames).for_each(|_| mac.run_frame());
+    let wait = |mac: &mut dyn Machine, frames| (0..frames).for_each(|_| mac.run_frame());
     match name {
         "shot" => {
             let p = out.join(format!("{arg}.png"));
-            std::fs::write(&p, png(&mac.bus.screen)).unwrap_or_else(|e| fail(format!("{}: {e}", p.display())));
+            std::fs::write(&p, png(&mac.picture())).unwrap_or_else(|e| fail(format!("{}: {e}", p.display())));
         }
         "move" => {
             let (x, y) = arg.split_once(',').unwrap_or_else(|| fail("move=DX,DY"));
@@ -178,11 +262,38 @@ fn perform(mac: &mut MacPlus, act: &str, out: &Path, write: bool) {
                 wait(mac, 1);
             }
         }
-        "down" | "up" => mac.bus.mouse_button = name == "down",
+        "to" => {
+            // The system keeps the mouse position at $830, vertical first.
+            let (x, y) = arg.split_once(',').unwrap_or_else(|| fail("to=X,Y"));
+            let n = |s: &str| s.parse::<i16>().unwrap_or_else(|_| fail(format!("bad number {s}")));
+            let (x, y) = (n(x), n(y));
+            for _ in 0..2000 {
+                let m = mac.ram_at(0x830);
+                let (dy, dx) = (y - i16::from_be_bytes([m[0], m[1]]), x - i16::from_be_bytes([m[2], m[3]]));
+                if dx.abs() <= 1 && dy.abs() <= 1 {
+                    break;
+                }
+                let step = |d: i16| (d as i32 / 4).clamp(-6, 6) + if d.abs() < 4 { d.signum() as i32 } else { 0 };
+                mac.move_mouse(step(dx), step(dy));
+                wait(mac, 2);
+            }
+        }
+        "wait" => {
+            let s = arg.parse::<f64>().unwrap_or_else(|_| fail(format!("bad number {arg}")));
+            let until = mac.now() + (s * mac.clock_hz() as f64) as u64;
+            while mac.now() < until && !mac.powered_off() {
+                mac.run_frame();
+                mac.audio().clear();
+                if mac.frames() % 60 == 0 {
+                    sync(mac, false);
+                }
+            }
+        }
+        "down" | "up" => mac.set_button(name == "down"),
         "click" => {
-            mac.bus.mouse_button = true;
+            mac.set_button(true);
             wait(mac, 6);
-            mac.bus.mouse_button = false;
+            mac.set_button(false);
             wait(mac, 6);
         }
         "key" => {
@@ -193,24 +304,27 @@ fn perform(mac: &mut MacPlus, act: &str, out: &Path, write: bool) {
         }
         "keydown" => mac.key(code(), true),
         "keyup" => mac.key(code(), false),
-        "floppy" => mac.bus.iwm.drives[0].disk = Some(open_floppy(arg, write)),
+        "floppy" => mac.drives()[0].disk = Some(open_floppy(arg, write)),
         _ => fail(format!("unknown action {act}")),
     }
 }
 
-/// 1-bit greyscale PNG, using stored (uncompressed) deflate blocks.
-fn png(screen: &[u8]) -> Vec<u8> {
+/// RGB PNG, using stored (uncompressed) deflate blocks.
+fn png(p: &Picture) -> Vec<u8> {
     let mut raw = vec![];
-    for row in screen.chunks(WIDTH / 8) {
+    for y in 0..p.height {
         raw.push(0);
-        raw.extend(row.iter().map(|b| !b));
+        (0..p.width).for_each(|x| raw.extend(p.rgb(x, y)));
     }
     let mut z = vec![0x78, 1];
-    let n = raw.len() as u16;
-    z.push(1);
-    z.extend(n.to_le_bytes());
-    z.extend((!n).to_le_bytes());
-    z.extend(&raw);
+    let mut blocks = raw.chunks(0xffff).peekable();
+    while let Some(c) = blocks.next() {
+        let n = c.len() as u16;
+        z.push(blocks.peek().is_none() as u8);
+        z.extend(n.to_le_bytes());
+        z.extend((!n).to_le_bytes());
+        z.extend(c);
+    }
     let (a, b) = raw.iter().fold((1u32, 0u32), |(a, b), &v| {
         let a = (a + v as u32) % 65521;
         (a, (b + a) % 65521)
@@ -232,9 +346,9 @@ fn png(screen: &[u8]) -> Vec<u8> {
         out.extend((!crc).to_be_bytes());
     };
     let mut head = vec![];
-    head.extend((WIDTH as u32).to_be_bytes());
-    head.extend((HEIGHT as u32).to_be_bytes());
-    head.extend([1, 0, 0, 0, 0]);
+    head.extend((p.width as u32).to_be_bytes());
+    head.extend((p.height as u32).to_be_bytes());
+    head.extend([8, 2, 0, 0, 0]);
     chunk(b"IHDR", &head);
     chunk(b"IDAT", &z);
     chunk(b"IEND", &[]);

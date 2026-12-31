@@ -1,5 +1,5 @@
 // swift-tools-version:5.9
-// Build with scripts/make-app.sh, which builds the Rust engine first.
+// For opening the app in Xcode. scripts/make-app.sh builds it without SwiftPM.
 import PackageDescription
 
 let package = Package(
