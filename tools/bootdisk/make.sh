@@ -1,16 +1,17 @@
 #!/bin/sh
-# Build test disks: make.sh floppy OUT | make.sh scsi OUT
+# Build test disks: make.sh floppy|hd-floppy|scsi OUT
 # Needs m68k-linux-gnu binutils and python3.
 set -e
 here=$(dirname "$0")
 t=$(mktemp -d)
 src=boot; [ "$1" = scsi ] && src=scsi
-m68k-linux-gnu-as -m68000 --register-prefix-optional -o "$t/o" "$here/$src.s"
+size=819200; [ "$1" = hd-floppy ] && size=1474560
+m68k-linux-gnu-as -m68000 --register-prefix-optional --defsym SIZE=$size -o "$t/o" "$here/$src.s"
 m68k-linux-gnu-objcopy -O binary "$t/o" "$t/bin"
-python3 - "$1" "$t/bin" "$2" <<'P'
+python3 - "$1" "$t/bin" "$2" $size <<'P'
 import random, struct, sys
 kind, code, out = sys.argv[1], open(sys.argv[2], 'rb').read(), sys.argv[3]
-SIZE = 819200
+SIZE = int(sys.argv[4])
 if kind == 'scsi':
     assert len(code) % 512 == 0
     ddm = struct.pack('>2sHIHHIH', b'ER', 512, SIZE // 512, 1, 1, 0, 1)

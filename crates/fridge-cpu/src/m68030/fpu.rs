@@ -1,7 +1,7 @@
-//! The 68882 as the 68030 sees it: coprocessor 1.
+//! The 68882 as the 68030 sees it, coprocessor 1, and the 68040's own unit.
 
 use super::exec::{allowed, ALL, CONTROL_ALT};
-use super::{Abort, Bus32, Ea, Why, M68030, R};
+use super::{Abort, Bus32, Ea, Why, Cpu, R};
 use crate::float80::{self as f, compare, Ctx, Mode, Prec, X};
 use std::cmp::Ordering;
 
@@ -16,6 +16,9 @@ const VERSION: u32 = 0x1f38;
 #[derive(Clone, Debug)]
 pub struct Fpu {
     pub present: bool,
+    /// 68040: leave what the chip does not do to Motorola's software package in
+    /// the ROM. Otherwise it is worked out here, with the same results.
+    pub leave_to_software: bool,
     pub fp: [X; 8],
     pub fpcr: u32,
     pub fpsr: u32,
@@ -27,7 +30,7 @@ pub struct Fpu {
 }
 impl Default for Fpu {
     fn default() -> Self {
-        Fpu { present: true, fp: [f::NAN; 8], fpcr: 0, fpsr: 0, fpiar: 0, null: true, pending: 0 }
+        Fpu { present: true, leave_to_software: false, fp: [f::NAN; 8], fpcr: 0, fpsr: 0, fpiar: 0, null: true, pending: 0 }
     }
 }
 
@@ -101,6 +104,25 @@ impl Fpu {
 /// Bytes in memory for each operand format.
 const SIZES: [u32; 8] = [4, 4, 12, 12, 2, 8, 1, 12];
 
+/// 68040 clocks beyond the first. The functions in software take as long as
+/// Motorola's package needs, roughly.
+fn clocks4(op: u32) -> u32 {
+    match op {
+        0x00 | 0x18 | 0x1a | 0x40 | 0x44 | 0x58 | 0x5a | 0x5c | 0x5e | 0x38 | 0x3a => 1,
+        0x20 | 0x24 | 0x60 | 0x64 => 37,
+        0x22 | 0x28 | 0x62 | 0x66 | 0x68 | 0x6c => 2,
+        0x23 | 0x27 | 0x63 | 0x67 => 4,
+        0x04 | 0x41 | 0x45 => 102,
+        0x01 | 0x03 | 0x1e | 0x1f | 0x26 => 300,
+        0x21 | 0x25 => 700,
+        _ => 1000,
+    }
+}
+/// The operations the 68040 leaves to software.
+fn in_software(op: u32) -> bool {
+    op < 0x40 && !matches!(op, 0x00 | 0x04 | 0x18 | 0x1a | 0x20 | 0x22 | 0x23 | 0x24 | 0x27 | 0x28 | 0x38 | 0x3a)
+}
+
 /// Typical 68882 clocks for the operations, register to register.
 fn clocks(op: u32) -> u32 {
     match op {
@@ -128,7 +150,7 @@ fn clocks(op: u32) -> u32 {
     }
 }
 
-impl M68030 {
+impl<const G: u32> Cpu<G> {
     fn no_coprocessor<T>(&mut self) -> R<T> {
         self.trap(Why::Before(11))
     }
@@ -144,7 +166,7 @@ impl M68030 {
 
     pub(super) fn op_fpu<B: Bus32>(&mut self, bus: &mut B, op: u32) -> R<()> {
         if !self.fpu.present {
-            return self.no_coprocessor();
+            return if Self::M040 { self.no_fpu(bus, op) } else { self.no_coprocessor() };
         }
         match op >> 6 & 7 {
             0 => self.fpu_general(bus, op),
@@ -191,10 +213,72 @@ impl M68030 {
                 }
                 Ok(())
             }
+            4 if Self::M040 => self.fsave4(bus, op),
             4 => self.fsave(bus, op),
             5 => self.frestore(bus, op),
             _ => self.no_coprocessor(),
         }
+    }
+    /// A 68LC040 still reads the whole instruction, for the software that
+    /// takes over.
+    fn no_fpu<B: Bus32>(&mut self, bus: &mut B, op: u32) -> R<()> {
+        let mode = op >> 3 & 7;
+        let mut size = 0;
+        let mut operand = true;
+        match op >> 6 & 7 {
+            0 => {
+                let w = self.fetch(bus)?;
+                match w >> 13 {
+                    0 => operand = false,
+                    2 if w >> 10 & 7 == 7 => operand = false,
+                    2 | 3 => size = SIZES[w as usize >> 10 & 7],
+                    4 | 5 => size = 4 * (w >> 10 & 7).count_ones(),
+                    6 | 7 => size = 12 * (w & 0xff).count_ones(),
+                    _ => return self.no_coprocessor(),
+                }
+            }
+            1 => {
+                self.fetch(bus)?;
+                match (mode, op & 7) {
+                    (1, _) | (7, 2) => {
+                        self.fetch(bus)?;
+                        operand = false;
+                    }
+                    (7, 3) => {
+                        self.fetch32(bus)?;
+                        operand = false;
+                    }
+                    (7, 4) => operand = false,
+                    _ => size = 1,
+                }
+            }
+            2 => {
+                self.fetch(bus)?;
+                operand = false;
+            }
+            3 => {
+                self.fetch32(bus)?;
+                operand = false;
+            }
+            4 | 5 if !self.s => return self.trap(Why::Before(8)),
+            4 | 5 => size = 4,
+            _ => return self.no_coprocessor(),
+        }
+        let at = match (operand, mode) {
+            (true, 7) if op & 7 == 4 => {
+                let at = self.pc;
+                for _ in 0..size.div_ceil(2) {
+                    self.fetch(bus)?;
+                }
+                at
+            }
+            (true, 2..) => match self.ea(bus, op, size)? {
+                Ea::M(a, _) => a,
+                _ => 0,
+            },
+            _ => 0,
+        };
+        self.trap(Why::NoFpu(at))
     }
     fn fpu_condition(&mut self, cc: u32) -> R<bool> {
         // The 68882 ignores bit 5.
@@ -235,6 +319,18 @@ impl M68030 {
         self.fpu.pending = 0;
         Ok(())
     }
+    /// The 68040's frames: null, or a single long word if nothing is going on.
+    fn fsave4<B: Bus32>(&mut self, bus: &mut B, op: u32) -> R<()> {
+        if !self.s {
+            return self.trap(Why::Before(8));
+        }
+        if !allowed(op, CONTROL_ALT | 0x10) {
+            return self.no_coprocessor();
+        }
+        let Ea::M(a, fc) = self.ea(bus, op, 4)? else { unreachable!() };
+        self.clk4(bus, 2);
+        self.wr(bus, a, fc, 4, if self.fpu.null { 0 } else { 0x4100_0000 })
+    }
     fn frestore<B: Bus32>(&mut self, bus: &mut B, op: u32) -> R<()> {
         if !self.s {
             return self.trap(Why::Before(8));
@@ -252,11 +348,16 @@ impl M68030 {
         self.clk(bus, 14);
         let word = self.rd(bus, a, fc, 4)?;
         let size = if word >> 24 == 0 {
-            self.fpu = Fpu { present: true, ..Fpu::default() };
+            self.fpu = Fpu { leave_to_software: self.fpu.leave_to_software, ..Fpu::default() };
             0
         } else {
             let size = word >> 16 & 0xff;
-            if word >> 24 != VERSION >> 8 || !matches!(size, 0x18 | 0x38 | 0xb4 | 0xd4) {
+            let known = if Self::M040 {
+                word >> 24 == 0x41 && matches!(size, 0 | 0x30 | 0x60)
+            } else {
+                word >> 24 == VERSION >> 8 && matches!(size, 0x18 | 0x38 | 0xb4 | 0xd4)
+            };
+            if !known {
                 return self.trap(Why::Before(14));
             }
             let mut last = 0;
@@ -264,7 +365,7 @@ impl M68030 {
                 last = self.rd(bus, a.wrapping_add(i), fc, 4)?;
             }
             self.fpu.null = false;
-            self.fpu.pending = if last & 0x0800_0000 == 0 && last as u8 >= 48 { last as u8 } else { 0 };
+            self.fpu.pending = if !Self::M040 && last & 0x0800_0000 == 0 && last as u8 >= 48 { last as u8 } else { 0 };
             size
         };
         if post {
@@ -282,13 +383,20 @@ impl M68030 {
                 let mut c = Ctx::from_fpcr(self.fpu.fpcr);
                 if w >> 13 == 2 && from == 7 {
                     self.fpu.fpiar = self.start;
+                    if Self::M040 && self.fpu.leave_to_software {
+                        return self.unimplemented(11, None);
+                    }
                     self.clk(bus, 30);
+                    self.clk4(bus, 300);
                     let v = c.constant(code);
                     return self.fpu_result(to, v, c.exc);
                 }
-                if code > 0x3a || matches!(code, 5 | 7 | 0xb | 0x13 | 0x17 | 0x1b | 0x29..=0x2f | 0x39) {
+                let rounded = Self::M040
+                    && matches!(code, 0x40 | 0x41 | 0x44 | 0x45 | 0x58 | 0x5a | 0x5c | 0x5e | 0x60 | 0x62..=0x64 | 0x66..=0x68 | 0x6c);
+                if code > 0x3a && !rounded || matches!(code, 5 | 7 | 0xb | 0x13 | 0x17 | 0x1b | 0x29..=0x2f | 0x39) {
                     return self.no_coprocessor();
                 }
+                self.operand = 0;
                 let src = if w >> 13 == 0 {
                     self.fpu.fp[from as usize]
                 } else {
@@ -299,6 +407,21 @@ impl M68030 {
                 };
                 self.fpu.fpiar = self.start;
                 self.clk(bus, clocks(code));
+                if Self::M040 {
+                    if self.fpu.leave_to_software {
+                        if in_software(code) {
+                            return self.unimplemented(11, Some(self.operand));
+                        }
+                        let odd = |x: X| x.m >> 63 == 0 && x.se & 0x7fff != 0x7fff && !x.is_zero();
+                        if w >> 13 == 2 && from == 3 || odd(src) {
+                            return self.unimplemented(55, None);
+                        }
+                    }
+                    self.clk4(bus, clocks4(code));
+                    if rounded {
+                        c.prec = if code & 4 == 0 { Prec::Single } else { Prec::Double };
+                    }
+                }
                 self.fpu_operate(code, src, to, w, c)
             }
             3 => {
@@ -310,6 +433,12 @@ impl M68030 {
             _ => self.no_coprocessor(),
         }
     }
+    /// Have the software package do it. It finds the operand's address in the
+    /// frame.
+    fn unimplemented(&mut self, vector: u8, operand: Option<u32>) -> R<()> {
+        self.fpu.fpsr &= !0xff00;
+        self.trap(Why::Software(vector, operand))
+    }
     fn fpu_result(&mut self, to: usize, v: X, exc: u32) -> R<()> {
         self.fpu.fp[to] = v;
         self.fpu.set_cc(v);
@@ -320,18 +449,20 @@ impl M68030 {
         let d = self.fpu.fp[to];
         let single = |v: X| if v.is_nan() { v } else { X { se: v.se, m: v.m & !0xff_ffff_ffff } };
         let v = match code {
-            0x00 => c.round_x(s),
+            0x00 | 0x40 | 0x44 => c.round_x(s),
+            // The sign of a NaN means nothing and stays.
+            0x18 | 0x1a | 0x58 | 0x5a | 0x5c | 0x5e if s.is_nan() => c.round_x(s),
             0x01 => c.int(s, c.mode),
             0x03 => c.int(s, Mode::Zero),
-            0x04 => c.sqrt(s),
-            0x18 => {
+            0x04 | 0x41 | 0x45 => c.sqrt(s),
+            0x18 | 0x58 | 0x5c => {
                 let v = c.round_x(s.abs());
                 X { se: v.se & 0x7fff, ..v }
             }
-            0x1a => c.round_x(s.neg()),
+            0x1a | 0x5a | 0x5e => c.round_x(s.neg()),
             0x1e => c.getexp(s),
             0x1f => c.getman(s),
-            0x20 => c.div(d, s),
+            0x20 | 0x60 | 0x64 => c.div(d, s),
             0x21 | 0x25 => {
                 let (v, q) = c.remainder(d, s, code == 0x25);
                 if !v.is_nan() {
@@ -339,14 +470,14 @@ impl M68030 {
                 }
                 v
             }
-            0x22 => c.add(d, s),
-            0x23 => c.mul(d, s),
+            0x22 | 0x62 | 0x66 => c.add(d, s),
+            0x23 | 0x63 | 0x67 => c.mul(d, s),
             0x24 | 0x27 => {
                 c.prec = Prec::SingleMantissa;
                 if code == 0x24 { c.div(single(d), single(s)) } else { c.mul(single(d), single(s)) }
             }
             0x26 => c.scale(d, s),
-            0x28 => c.sub(d, s),
+            0x28 | 0x68 | 0x6c => c.sub(d, s),
             0x30..=0x37 => {
                 let (a, b) = c.sincos(s);
                 self.fpu.fp[w as usize & 7] = b;
@@ -388,7 +519,10 @@ impl M68030 {
             return Ok(None);
         }
         match self.ea(bus, op, size)? {
-            Ea::M(a, fc) => Ok(Some((a, fc))),
+            Ea::M(a, fc) => {
+                self.operand = a;
+                Ok(Some((a, fc)))
+            }
             _ => self.no_coprocessor(),
         }
     }
@@ -456,6 +590,10 @@ impl M68030 {
                 let v = c.to_f64_bits(v);
                 (out[0], out[1]) = ((v >> 32) as u32, v as u32);
             }
+            _ if Self::M040 && self.fpu.leave_to_software => {
+                let Some((a, _)) = self.fpu_ea(bus, op, size)? else { unreachable!() };
+                return self.unimplemented(55, Some(a));
+            }
             _ => {
                 let factor = if format == 7 { self.d[w as usize >> 4 & 7] } else { w };
                 self.clk(bus, 1900);
@@ -463,6 +601,7 @@ impl M68030 {
             }
         }
         self.clk(bus, if format == 2 { 30 } else { 60 });
+        self.clk4(bus, 2);
         if in_register {
             self.store(bus, Ea::D(op as usize & 7), size, out[0])?;
         } else {
@@ -555,6 +694,7 @@ impl M68030 {
         };
         let first = a;
         self.clk(bus, 14 + 16 * n);
+        self.clk4(bus, 2 + 3 * n);
         for i in 0..8 {
             // Bit 7 is FP0, except that a predecrement list is reversed. FP0
             // is at the lowest address either way.

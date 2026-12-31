@@ -1,0 +1,258 @@
+//! CIVIC, the picture maker of the 840AV, with the Sebastian colour table and
+//! the Endeavor clock generator beside it.
+//!
+//! Every bit of a CIVIC register is bit 0 of a long word of its own, the lowest
+//! one first. Offsets here are those of the first bit.
+
+use crate::machine::Picture;
+use crate::screen::{Screen, MAX_HEIGHT, MAX_WIDTH};
+
+const PENDING: usize = 0x000;
+const ENABLE: usize = 0x004;
+const CAPTURED: usize = 0x008;
+const INTERLACED: usize = 0x01c;
+const DIVIDE: usize = 0x020;
+const WIDE_BUS: usize = 0x04c;
+const CONVOLVE: usize = 0x054;
+const SYNC_OFF: usize = 0x06c;
+const SENSE: usize = 0x080;
+const STRIDE: usize = 0x08c;
+const BASE: usize = 0x0c0;
+const INTERRUPT: usize = 0x110;
+const ACKNOWLEDGE: usize = 0x120;
+const LEFT: usize = 0x380;
+const RIGHT: usize = 0x3c0;
+const LINE_TOTAL: usize = 0x400;
+const TOTAL: usize = 0x480;
+const TOP: usize = 0x580;
+const BOTTOM: usize = 0x640;
+const LINE: usize = 0x6c0;
+
+pub struct Civic {
+    pub vram: Vec<u8>,
+    clock_hz: u64,
+    /// What the monitor puts on the three sense lines.
+    monitor: u8,
+    bits: [bool; 0x200],
+    /// The memory controller picks the reference for the dot clock.
+    pub ntsc: bool,
+    synth: [u8; 2],
+    /// Colour tables for the picture and for video from outside.
+    colors: [[[u8; 4]; 256]; 2],
+    index: u8,
+    part: usize,
+    control: u8,
+
+    /// Processor clocks per line, times 65536.
+    line_clocks: u64,
+    lines: usize,
+    first: usize,
+    /// Lines that the beam draws, and lines of the picture.
+    drawn: usize,
+    height: usize,
+    width: usize,
+    depth: usize,
+    row: usize,
+    frame_start: u64,
+    line: usize,
+    pub due: u64,
+    pub screen: Screen,
+}
+
+impl Civic {
+    pub fn new(clock_hz: u64, monitor: u8, vram: usize) -> Self {
+        let mut c = Self {
+            vram: vec![0; vram],
+            clock_hz,
+            monitor,
+            bits: [false; 0x200],
+            ntsc: false,
+            synth: [0; 2],
+            colors: [[[0; 4]; 256]; 2],
+            index: 0,
+            part: 0,
+            control: 0,
+            line_clocks: 0,
+            lines: 0,
+            first: 0,
+            drawn: 0,
+            height: 0,
+            width: 0,
+            depth: 1,
+            row: 80,
+            frame_start: 0,
+            line: 0,
+            due: 0,
+            screen: Screen::new(),
+        };
+        c.retime();
+        c.due = c.line_clocks >> 16;
+        c
+    }
+    pub fn reset(&mut self) {
+        self.bits = [false; 0x200];
+    }
+
+    fn bit(&self, at: usize) -> bool {
+        self.bits[at >> 2]
+    }
+    fn field(&self, at: usize, width: usize) -> usize {
+        (0..width).fold(0, |v, i| v | (self.bits[(at >> 2) + i] as usize) << i)
+    }
+
+    // ---- timing -------------------------------------------------------------------
+
+    /// The generator multiplies one of the two television clocks by 8 M / N.
+    /// Worked out from the numbers in the ROM and the known clocks of monitors.
+    fn dot_hz(&self) -> f64 {
+        let reference = if self.ntsc { 14_318_180.0 } else { 17_734_475.0 };
+        8.0 * reference * self.synth[0] as f64 / self.synth[1].max(1) as f64
+    }
+    fn retime(&mut self) {
+        let depth = 1 << (self.control & 7).min(5);
+        // Horizontal counts are in halves of what one access to the video
+        // memory brings, after a divider.
+        let access = if self.bit(WIDE_BUS) { 64 } else { 32 };
+        let unit = (access / depth >> self.field(DIVIDE, 3)) as f64 / 2.0;
+        let total = (self.field(LINE_TOTAL, 12) + 2) as f64 * unit;
+        let half_lines = self.field(TOTAL, 12);
+        let (top, bottom) = (self.field(TOP, 12), self.field(BOTTOM, 12));
+        let width = self.field(RIGHT, 12).saturating_sub(self.field(LEFT, 12)) as f64 * unit;
+        let line = total / self.dot_hz();
+        let frame = line * half_lines as f64 / 2.0;
+        if self.bit(ENABLE) && bottom > top && bottom <= half_lines && (0.005..0.05).contains(&frame) {
+            self.line_clocks = (line * self.clock_hz as f64 * 65536.0) as u64;
+            (self.lines, self.first) = (half_lines / 2, top / 2);
+            self.drawn = ((bottom - top) / 2).min(MAX_HEIGHT);
+            // Both halves of an interlaced picture are taken at once.
+            self.height = if self.bit(INTERLACED) { (2 * self.drawn).min(MAX_HEIGHT) } else { self.drawn };
+            self.width = if self.bit(SYNC_OFF) { 0 } else { (width as usize).min(MAX_WIDTH) };
+            if self.bit(CONVOLVE) {
+                self.width /= 2;
+            }
+        } else {
+            // Nothing to show, but the world outside still counts pictures.
+            self.line_clocks = self.clock_hz * 65536 / 35_000;
+            (self.lines, self.first, self.drawn, self.height, self.width) = (525, 40, 480, 480, 0);
+        }
+        self.depth = if self.width == 0 { 1 } else { depth };
+        self.row = if self.width == 0 { 640 } else { self.width }.div_ceil(8) * self.depth;
+    }
+    pub fn frame_clocks(&self) -> u64 {
+        self.line_clocks * self.lines as u64 >> 16
+    }
+    /// The end of a line.
+    pub fn event(&mut self) {
+        if self.width != 0 && (self.first..self.first + self.drawn).contains(&self.line) {
+            let y = self.line - self.first;
+            let (base, stride) = (self.field(BASE, 9) * 32, self.field(STRIDE, 8) * 32);
+            if self.height > self.drawn {
+                for y in (2 * y..2 * y + 2).take_while(|&y| y < self.height) {
+                    self.screen.line(y, self.row, &self.vram, base + y * stride / 2);
+                }
+            } else {
+                self.screen.line(y, self.row, &self.vram, base + y * stride);
+            }
+        }
+        self.line += 1;
+        if self.line == self.first + self.drawn {
+            // The colours of few bits are spread over the whole table.
+            let n = 1usize << self.depth.min(8);
+            let palette = (1..=n).map(|i| {
+                let c = self.colors[0][i * 256 / n - 1];
+                [c[0], c[1], c[2]]
+            });
+            self.screen.finish(self.width, self.height, self.depth, self.row, palette);
+            self.bits[PENDING >> 2] = true;
+        }
+        if self.line >= self.lines {
+            self.frame_start += self.line_clocks * self.lines as u64 >> 16;
+            self.line = 0;
+            self.retime();
+        }
+        self.due = self.frame_start + (self.line_clocks * (self.line as u64 + 1) >> 16);
+    }
+    pub fn irq(&self) -> bool {
+        self.bit(PENDING) && self.bit(INTERRUPT)
+    }
+    pub fn picture(&self) -> Picture<'_> {
+        self.screen.picture()
+    }
+    pub fn describe(&self) -> String {
+        format!(
+            "video {}x{} at {} bits, {:.3} MHz, {} lines from {}, base {:x}, stride {:x}, control {:02x}",
+            self.width,
+            self.height,
+            self.depth,
+            self.dot_hz() / 1e6,
+            self.lines,
+            self.first,
+            self.field(BASE, 9) * 32,
+            self.field(STRIDE, 8) * 32,
+            self.control
+        )
+    }
+
+    // ---- registers ------------------------------------------------------------------
+
+    pub fn read(&self, addr: u32) -> u32 {
+        let a = addr as usize & 0x7fc;
+        (match a {
+            // Low when a picture from outside has arrived.
+            CAPTURED => true,
+            SYNC_OFF => !self.bit(a),
+            SENSE..=0x88 => self.monitor >> ((a - SENSE) >> 2) & 1 != 0,
+            LINE..=0x6ec => self.line >> ((a - LINE) >> 2) & 1 != 0,
+            _ => self.bit(a),
+        }) as u32
+    }
+    pub fn write(&mut self, addr: u32, v: u32) {
+        let a = addr as usize & 0x7fc;
+        match a {
+            PENDING | CAPTURED => {}
+            _ => self.bits[a >> 2] = v & 1 != 0,
+        }
+        if a == ACKNOWLEDGE && v & 1 == 0 {
+            self.bits[PENDING >> 2] = false;
+        }
+    }
+    /// The dot clock generator.
+    pub fn synth(&mut self, addr: u32, v: u8) {
+        if let r @ 0..=1 = addr as usize >> 4 & 3 {
+            self.synth[r] = v;
+        }
+    }
+    /// Sebastian.
+    pub fn color_read(&mut self, addr: u32) -> u8 {
+        match addr >> 4 & 3 {
+            0 => self.index,
+            1 => {
+                let v = self.colors[self.table()][self.index as usize][self.part];
+                self.next_part();
+                v
+            }
+            2 => self.control,
+            _ => 0,
+        }
+    }
+    pub fn color_write(&mut self, addr: u32, v: u8) {
+        match addr >> 4 & 3 {
+            0 => (self.index, self.part) = (v, 0),
+            1 => {
+                self.colors[self.table()][self.index as usize][self.part] = v;
+                self.next_part();
+            }
+            2 => self.control = v,
+            _ => {}
+        }
+    }
+    fn table(&self) -> usize {
+        (self.control >> 6 & 1) as usize
+    }
+    fn next_part(&mut self) {
+        self.part = (self.part + 1) % 4;
+        if self.part == 0 {
+            self.index = self.index.wrapping_add(1);
+        }
+    }
+}

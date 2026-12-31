@@ -1,25 +1,63 @@
-//! Macintosh IIci.
+//! Macintosh IIci and IIsi.
 //!
-//! Time is in clocks of the 25 MHz processor. The MDU chip runs the memory,
+//! Time is in clocks of the 25 or 20 MHz processor. The MDU chip runs the memory,
 //! the RBV chip makes the picture out of main memory and stands in for VIA2.
 
+use crate::egret::Egret;
 use crate::io::{self, Io};
 use crate::iwm::Drive;
 use crate::machine::{Machine, Picture};
+use crate::manager::Helper;
+use crate::model::Model;
+use crate::pace::{self, Pace};
 use crate::rtc::Rtc;
 use crate::scsi::Scsi;
 use crate::se30::{get, put};
 use fridge_cpu::{Bus32, BusError, M68030};
 
-pub const CLOCK_HZ: u64 = 25_000_000;
-// The 13" RGB monitor: 864 dots of 30.24 MHz to a line, 525 lines to a frame.
-// That makes exactly 15 ms a frame, and 5000/7 processor clocks a line.
-const FRAME: u64 = 375_000;
+/// What the two Macs do differently.
+struct Board {
+    hz: u64,
+    /// Time of the shared chips over processor time.
+    chips: (u64, u64),
+    /// Clocks of a frame. That is exactly 15 ms: the 13" RGB monitor has 864
+    /// dots of 30.24 MHz to a line, 525 lines to a frame.
+    frame: u64,
+    /// Clocks that show a line's 640 pixels.
+    active: u64,
+    /// The memory controller keeps SCC accesses 2.2 microseconds apart.
+    scc_recovery: u64,
+    /// The model's identity on PA6, PA4, PA2 and PA1 of VIA1.
+    pins_a: u8,
+    /// How much memory is in bank A, for a total in megabytes.
+    bank_a: fn(usize) -> Option<usize>,
+    refusal: &'static str,
+}
+static IICI: Board = Board {
+    hz: 25_000_000,
+    chips: (4896, 15625),
+    frame: 375_000,
+    active: 529,
+    scc_recovery: 55,
+    pins_a: 0xef,
+    // Apple advises the smaller modules there.
+    bank_a: |mb| [1, 4, 16, 64].into_iter().find(|&a| mb == a || (mb > a && matches!(mb - a, 1 | 4 | 16 | 64))),
+    refusal: "a Macintosh IIci takes 1, 2, 4, 5, 8, 16, 17, 20, 32, 64, 65, 68, 80 or 128 MB of memory",
+};
+static IISI: Board = Board {
+    hz: 20_000_000,
+    chips: (1224, 3125),
+    frame: 300_000,
+    active: 423,
+    scc_recovery: 44,
+    pins_a: 0xbf,
+    // Soldered in.
+    bank_a: |mb| matches!(mb, 1 | 2 | 3 | 5 | 9 | 17 | 65).then_some(1),
+    refusal: "a Macintosh IIsi takes 1, 2, 3, 5, 9, 17 or 65 MB of memory",
+};
 const LINES: u64 = 525;
 pub const WIDTH: usize = 640;
 pub const HEIGHT: usize = 480;
-/// Processor clocks that show a line's 640 pixels.
-const ACTIVE: u64 = 529;
 /// What this monitor puts on the three sense lines.
 const SENSE: u8 = 6;
 
@@ -30,8 +68,6 @@ const BURST: u64 = 5 + 3 * 2;
 const ROM_READ: u64 = 5;
 /// Accesses to the chips. Not published; taken from the IIcx generation.
 const DEVICE: u64 = 6;
-/// The memory controller keeps SCC accesses 2.2 microseconds apart.
-const SCC_RECOVERY: u64 = 55;
 /// How long an unanswered access lasts. The real time is not published.
 const BUS_TIMEOUT: u64 = 400;
 /// Clocks in which the RBV takes eight long words out of bank A. Chosen so that
@@ -145,7 +181,9 @@ impl Vdac {
 }
 
 pub struct IiciBus {
+    board: &'static Board,
     pub now: u64,
+    pace: Pace,
     next: u64,
     due: [u64; 2],
 
@@ -172,7 +210,9 @@ pub struct IiciBus {
     rbv: Rbv,
     vdac: Vdac,
     pub interrupt_switch: bool,
+    level: u8,
     pub powered_off: bool,
+    restart: bool,
 }
 
 pub struct MacIici {
@@ -180,24 +220,19 @@ pub struct MacIici {
     pub bus: IiciBus,
 }
 
-/// Bank A for a total in megabytes; Apple advises the smaller modules there.
-fn bank_a(mb: usize) -> Option<usize> {
-    [1, 4, 16, 64].into_iter().find(|&a| mb == a || (mb > a && matches!(mb - a, 1 | 4 | 16 | 64)))
-}
-
 impl MacIici {
-    pub fn new(rom: Vec<u8>, ram_size: usize) -> Result<Self, String> {
-        if rom.len() != 0x8_0000 {
-            return Err(format!("a Macintosh IIci ROM is 512 KB, this file is {} KB", rom.len() / 1024));
-        }
-        let a = (ram_size & 0xf_ffff == 0)
-            .then(|| bank_a(ram_size >> 20))
-            .flatten()
-            .ok_or("a Macintosh IIci takes 1, 2, 4, 5, 8, 16, 17, 20, 32, 64, 65, 68, 80 or 128 MB of memory")?;
+    pub fn new(model: Model, rom: Vec<u8>, ram_size: usize) -> Result<Self, String> {
+        let iisi = model == Model::Iisi;
+        let board = if iisi { &IISI } else { &IICI };
+        let a = (ram_size & 0xf_ffff == 0).then(|| (board.bank_a)(ram_size >> 20)).flatten().ok_or(board.refusal)?;
+        let mut io = Io::new(true);
+        io.helper = iisi.then(|| Box::new(Egret::new()) as Box<dyn Helper>);
         let mut bus = IiciBus {
+            board,
             now: 0,
+            pace: Pace::default(),
             next: 0,
-            due: [line_end(0), u64::MAX],
+            due: [board.frame / LINES, u64::MAX],
             ram: vec![0; ram_size],
             bank_a: a << 20,
             rom,
@@ -212,11 +247,13 @@ impl MacIici {
             palette: vec![[0; 3]; 2],
             frames: 0,
             scc_ready: 0,
-            io: Io::new(true),
+            io,
             rbv: Rbv::default(),
             vdac: Vdac { colors: [[0; 3]; 256], index: 0, part: 0, next: [0; 3], mask: 0xff },
             interrupt_switch: false,
+            level: 0,
             powered_off: false,
+            restart: false,
         };
         bus.video_changed();
         bus.reschedule();
@@ -226,26 +263,9 @@ impl MacIici {
     }
 }
 
-/// When a line of a frame ends, counted from the start of the frame.
-const fn line_end(line: u64) -> u64 {
-    (line + 1) * FRAME / LINES
-}
-/// The time of the shared chips.
-#[inline]
-fn chip_time(now: u64) -> u64 {
-    now * 4896 / 15625
-}
-/// The first processor clock at or after a time of the shared chips.
-fn cpu_time(chips: u64) -> u64 {
-    match chips.checked_mul(15625) {
-        Some(v) => v.div_ceil(4896),
-        None => u64::MAX,
-    }
-}
-
 impl Machine for MacIici {
     fn clock_hz(&self) -> u64 {
-        CLOCK_HZ
+        self.bus.board.hz
     }
     fn now(&self) -> u64 {
         self.bus.now
@@ -254,18 +274,24 @@ impl Machine for MacIici {
         self.bus.frames
     }
     fn frame_clocks(&self) -> u64 {
-        FRAME
+        self.bus.board.frame
     }
     fn instructions(&self) -> u64 {
         self.cpu.instructions
     }
+    fn set_pace(&mut self, step: u32) {
+        self.bus.pace.set(step);
+    }
     fn step(&mut self) {
         self.cpu.step(&mut self.bus);
+        if self.bus.restart {
+            self.reset();
+        }
     }
     fn run_frame(&mut self) {
         let f = self.bus.frames;
         while self.bus.frames == f {
-            self.cpu.step(&mut self.bus);
+            self.step();
         }
     }
     fn reset(&mut self) {
@@ -273,10 +299,11 @@ impl Machine for MacIici {
         self.cpu.reset(&mut self.bus);
     }
     fn powered_off(&self) -> bool {
-        self.bus.powered_off
+        self.bus.powered_off || self.bus.io.switched_off()
     }
     fn interrupt(&mut self, down: bool) {
         self.bus.interrupt_switch = down;
+        self.bus.reschedule();
     }
     fn halted(&self) -> bool {
         self.cpu.is_halted()
@@ -313,7 +340,7 @@ impl Machine for MacIici {
     }
 
     fn drives(&mut self) -> &mut [Drive; 2] {
-        &mut self.bus.io.swim.iwm.drives
+        self.bus.io.swim.iwm.drives.first_chunk_mut().unwrap()
     }
     fn scsi(&mut self) -> &mut Scsi {
         &mut self.bus.io.scsi
@@ -369,10 +396,33 @@ impl Machine for MacIici {
 }
 
 impl IiciBus {
+    /// The time of the shared chips.
+    #[inline]
+    fn chip_time(&self, now: u64) -> u64 {
+        now * self.board.chips.0 / self.board.chips.1
+    }
+    /// The first processor clock at or after a time of the shared chips.
+    fn cpu_time(&self, chips: u64) -> u64 {
+        chips.checked_mul(self.board.chips.1).map_or(u64::MAX, |v| v.div_ceil(self.board.chips.0))
+    }
+
     // ---- time ------------------------------------------------------------------
 
+    /// Decided whenever a chip was touched or an event is over.
+    fn interrupt_level(&self) -> u8 {
+        if self.interrupt_switch {
+            7
+        } else if self.io.scc.irq() {
+            4
+        } else if self.rbv.irq(self.io.scsi_lines()) {
+            2
+        } else {
+            self.io.via1.irq() as u8
+        }
+    }
     fn reschedule(&mut self) {
-        self.due[EV_IO] = cpu_time(self.io.next());
+        self.level = self.interrupt_level();
+        self.due[EV_IO] = self.cpu_time(self.io.next());
         self.next = self.due[EV_LINE].min(self.due[EV_IO]);
     }
     #[inline(always)]
@@ -382,6 +432,16 @@ impl IiciBus {
             self.events();
         }
     }
+    /// Time that the processor and memory take.
+    #[inline(always)]
+    fn cpu(&mut self, clocks: u64) {
+        let t = self.pace.time(self.now, clocks);
+        self.pass(t);
+    }
+    /// The original speed returns for some microseconds.
+    fn hold(&mut self, micros: u64) {
+        self.pace.hold(self.now + micros * self.board.hz / 1_000_000);
+    }
     #[cold]
     #[inline(never)]
     fn events(&mut self) {
@@ -390,7 +450,8 @@ impl IiciBus {
                 self.end_of_line();
                 self.reschedule();
             } else {
-                self.io.run(chip_time(self.due[EV_IO]));
+                self.io.run(self.chip_time(self.due[EV_IO]));
+                self.restart |= self.io.restart();
                 self.io_changed();
             }
         }
@@ -423,25 +484,26 @@ impl IiciBus {
             self.rbv.blanking = true;
         } else if self.line == LINES {
             self.line = 0;
-            self.frame_start += FRAME;
+            self.frame_start += self.board.frame;
         }
         self.line_start = self.due[EV_LINE];
-        self.due[EV_LINE] = self.frame_start + line_end(self.line);
+        self.due[EV_LINE] = self.frame_start + (self.line + 1) * self.board.frame / LINES;
         self.video_changed();
     }
     fn video_changed(&mut self) {
         // 256 bits of picture data at a time.
         let on = self.line < HEIGHT as u64 && self.rbv.video_on();
-        self.fetch_rate = if on { 65536 * 3024 * self.rbv.depth() as u64 / (256 * 2500) } else { 0 };
+        self.fetch_rate =
+            if on { 65536 * 3024 * self.rbv.depth() as u64 / (256 * (self.board.hz / 10_000)) } else { 0 };
     }
     /// Bank A is taken while the RBV fetches.
     #[inline(always)]
     fn wait_for_video(&mut self) {
-        if self.fetch_rate == 0 {
+        if self.fetch_rate == 0 || self.pace.fast(self.now) {
             return;
         }
         let t = self.now - self.line_start;
-        if t < ACTIVE {
+        if t < self.board.active {
             let into = t * self.fetch_rate & 0xffff;
             if into < VIDEO_FETCH * self.fetch_rate {
                 self.pass(VIDEO_FETCH - into / self.fetch_rate);
@@ -453,12 +515,11 @@ impl IiciBus {
 
     fn via1_access(&mut self, reg: u8, write: Option<u8>) -> u8 {
         // In step with the E clock.
-        let c = chip_time(self.now);
+        let c = self.chip_time(self.now);
         let p = c % io::E;
         let end = c - p + if p <= io::E / 2 { io::E } else { 2 * io::E };
-        self.pass(cpu_time(end) - 1 - self.now);
-        // The model's identity on PA6, PA4, PA2 and PA1: 1 0 1 1.
-        let v = self.io.via1(reg, chip_time(self.now), 0xef, write);
+        self.pass(self.cpu_time(end) - 1 - self.now);
+        let v = self.io.via1(reg, self.chip_time(self.now), self.board.pins_a, write);
         self.io_changed();
         self.pass(1);
         v
@@ -477,17 +538,22 @@ impl IiciBus {
     fn io(&mut self, addr: u32, write: Option<u8>) -> Result<u8, BusError> {
         let a = addr & 0x3_ffff;
         let reg = (a >> 9) as u8 & 15;
+        self.hold(match a >> 13 {
+            0 => pace::after_via(reg, write.is_some()),
+            11 => pace::AFTER_FLOPPY,
+            _ => pace::AFTER_CHIP,
+        });
         let window = a >> 13;
         if window == 0 {
             return Ok(self.via1_access(reg, write));
         }
         self.pass(DEVICE);
-        let now = chip_time(self.now);
+        let now = self.chip_time(self.now);
         let v = match window {
             2 => {
                 self.pass(self.scc_ready.saturating_sub(self.now));
-                self.scc_ready = self.now + SCC_RECOVERY;
-                self.io.scc(a, chip_time(self.now), write)
+                self.scc_ready = self.now + self.board.scc_recovery;
+                self.io.scc(a, self.chip_time(self.now), write)
             }
             3 => self.scsi_data(true, write)?,
             8 => self.io.scsi((a >> 4) as u8 & 7, false, write),
@@ -570,7 +636,7 @@ impl Bus32 for IiciBus {
         if rom || self.overlay && addr < 0x4000_0000 {
             // The first access to the ROM's own place ends the overlay.
             self.overlay &= !rom;
-            self.pass(ROM_READ);
+            self.cpu(ROM_READ);
             return Ok(get(&self.rom, addr as usize & 0x7_ffff, size));
         }
         if addr < 0x4000_0000 {
@@ -578,7 +644,7 @@ impl Bus32 for IiciBus {
                 if i < self.bank_a {
                     self.wait_for_video();
                 }
-                self.pass(RAM_READ);
+                self.cpu(RAM_READ);
                 return Ok(get(&self.ram, i, size));
             }
         }
@@ -591,7 +657,7 @@ impl Bus32 for IiciBus {
                 if i < self.bank_a {
                     self.wait_for_video();
                 }
-                self.pass(RAM_WRITE);
+                self.cpu(RAM_WRITE);
                 put(&mut self.ram, i, size, data);
                 return Ok(());
             }
@@ -610,12 +676,12 @@ impl Bus32 for IiciBus {
         if i < self.bank_a {
             self.wait_for_video();
         }
-        self.pass(BURST);
+        self.cpu(BURST);
         Some([0, 4, 8, 12].map(|o| get(&self.ram, i + o, 4)))
     }
     #[inline]
     fn idle(&mut self, clocks: u32) {
-        self.pass(clocks as u64);
+        self.cpu(clocks as u64);
     }
     #[inline]
     fn now(&self) -> u64 {
@@ -623,27 +689,21 @@ impl Bus32 for IiciBus {
     }
     #[inline]
     fn ipl(&mut self) -> u8 {
-        if self.interrupt_switch {
-            7
-        } else if self.io.scc.irq() {
-            4
-        } else if self.rbv.irq(self.io.scsi_lines()) {
-            2
-        } else {
-            self.io.via1.irq() as u8
-        }
+        self.level
     }
     fn interrupt_ack(&mut self, level: u8) -> u8 {
         if level == 7 {
             self.interrupt_switch = false;
+            self.level = self.interrupt_level();
         }
         self.pass(4);
         24 + level
     }
     fn reset_devices(&mut self) {
-        self.io.reset(chip_time(self.now));
+        self.io.reset(self.chip_time(self.now));
         self.rbv = Rbv::default();
         self.overlay = true;
+        self.restart = false;
         self.video_changed();
         self.reschedule();
     }

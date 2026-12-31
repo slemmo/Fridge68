@@ -74,9 +74,7 @@ impl Floppy {
         let Some(h) = &self.header else { return self.data.clone() };
         let mut out = h.clone();
         let sum = |b: &[u8]| {
-            b.chunks_exact(2).fold(0u32, |s, w| {
-                s.wrapping_add(u16::from_be_bytes([w[0], w[1]]) as u32).rotate_right(1)
-            })
+            b.chunks_exact(2).fold(0u32, |s, w| s.wrapping_add(u16::from_be_bytes([w[0], w[1]]) as u32).rotate_right(1))
         };
         out[72..76].copy_from_slice(&sum(&self.data).to_be_bytes());
         let with_tags = be32(h, 68) != 0;
@@ -117,13 +115,45 @@ impl Floppy {
         }
         let i = track * 2 + side;
         let (n, data) = (self.mfm, &self.data);
-        Some(self.mfm_tracks[i].get_or_insert_with(|| {
-            mfm::encode_track(track, side, n, |s| &data[(i * n + s) * 512..][..512])
-        }))
+        Some(
+            self.mfm_tracks[i]
+                .get_or_insert_with(|| mfm::encode_track(track, side, n, |s| &data[(i * n + s) * 512..][..512])),
+        )
     }
     fn block(&self, track: usize, side: usize, sector: usize) -> usize {
         let before: usize = (0..track).map(gcr::sectors_on).sum();
         before * self.sides + side * gcr::sectors_on(track) + sector
+    }
+    /// Where a sector is in the image, counted from 0 on its track.
+    fn place(&self, track: usize, side: usize, sector: usize) -> Option<usize> {
+        let on_track = if self.mfm != 0 { self.mfm } else { gcr::sectors_on(track.min(79)) };
+        (track < 80 && side < self.sides && sector < on_track).then(|| match self.mfm {
+            0 => self.block(track, side, sector),
+            n => (track * 2 + side) * n + sector,
+        })
+    }
+    /// The data of a sector, for a controller that works with whole ones.
+    pub fn sector(&mut self, track: usize, side: usize, sector: usize) -> Option<&[u8]> {
+        self.flush();
+        let b = self.place(track, side, sector)?;
+        Some(&self.data[b * 512..][..512])
+    }
+    /// Write one without tags. Nothing happens if the track has no such sector.
+    pub fn put_sector(&mut self, track: usize, side: usize, sector: usize, data: &[u8; 512]) {
+        self.flush();
+        let Some(b) = self.place(track, side, sector) else { return };
+        self.data[b * 512..][..512].copy_from_slice(data);
+        self.tags[b * 12..][..12].fill(0);
+        self.tracks[track * 2 + side] = None;
+        self.mfm_tracks[track * 2 + side] = None;
+        self.modified = true;
+    }
+    pub fn sides(&self) -> usize {
+        self.sides
+    }
+    /// The format byte in the address of each GCR sector.
+    pub fn format(&self) -> u8 {
+        self.format
     }
     pub fn touched(&mut self, track: usize, side: usize) {
         self.dirty[track * 2 + side] = true;

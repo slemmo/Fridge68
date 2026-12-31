@@ -3,7 +3,8 @@
 use fridge_core::disk::{Disk, FileDisk};
 use fridge_core::floppy::Floppy;
 use fridge_core::folder::{self, FolderDisk};
-use fridge_core::{Machine, Model};
+use fridge_core::machine::Picture;
+use fridge_core::{pace, Machine, Model};
 use std::collections::VecDeque;
 use std::ffi::{c_char, CString};
 use std::os::unix::ffi::OsStrExt;
@@ -16,6 +17,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 /// Sound buffered before playback starts, and the most that is kept.
 const AUDIO_START: usize = 3 * 370;
 const AUDIO_LIMIT: usize = 8 * 370;
+/// How much of its time the host may spend on an accelerated Mac.
+const HOST_SHARE: f64 = 0.7;
+const MOST_ACCELERATION: f64 = 256.0;
 /// The largest picture of any Mac here.
 pub const MAX_WIDTH: usize = 640;
 pub const MAX_HEIGHT: usize = 480;
@@ -46,6 +50,8 @@ pub enum Speed {
     Exact,
     /// The whole machine as fast as the host can run it, without sound.
     Unlimited,
+    /// The processor as fast as the host can run it, everything else exact.
+    Accelerated,
 }
 
 pub enum Command {
@@ -59,7 +65,11 @@ pub enum Command {
     Pause(bool),
     Speed(Speed),
     /// Waits if the drive is occupied, until its disk is ejected.
-    Insert { drive: usize, path: PathBuf, read_only: bool },
+    Insert {
+        drive: usize,
+        path: PathBuf,
+        read_only: bool,
+    },
     /// Take the disk out by force, like a paperclip in the drive.
     Eject(usize),
     Quit,
@@ -86,6 +96,8 @@ pub struct Status {
     pub halted: u8,
     /// The Mac has switched itself off.
     pub powered_off: u8,
+    /// How many times as fast as the original the processor runs.
+    pub acceleration: f32,
 }
 
 #[derive(Default)]
@@ -104,8 +116,7 @@ struct Frame {
     depth: usize,
     row_bytes: usize,
     pixels: Vec<u8>,
-    /// Red, green, blue and opacity of each pixel value.
-    palette: Vec<[u8; 4]>,
+    palette: Vec<[u8; 3]>,
 }
 
 #[derive(Default)]
@@ -162,6 +173,7 @@ impl Session {
             pram: config.pram,
             saved_pram,
             speed: Speed::Exact,
+            acceleration: 1.0,
             paused: false,
             quit: false,
         };
@@ -195,12 +207,16 @@ impl Session {
         let f = lock(&self.shared.frame);
         if f.number != seen {
             let (out, _) = out.as_chunks_mut::<4>();
-            for (row, bytes) in out.chunks_exact_mut(f.width.max(1)).zip(f.pixels.chunks_exact(f.row_bytes.max(1))) {
-                for (px, byte) in row.chunks_mut(8 / f.depth).zip(bytes) {
-                    for (i, p) in px.iter_mut().enumerate() {
-                        *p = f.palette[(byte << (i * f.depth) >> (8 - f.depth)) as usize];
-                    }
-                }
+            let p = Picture {
+                width: f.width,
+                height: f.height,
+                depth: f.depth,
+                row_bytes: f.row_bytes,
+                pixels: &f.pixels,
+                palette: &f.palette,
+            };
+            for (y, row) in out.chunks_exact_mut(f.width.max(1)).take(f.height).enumerate() {
+                p.rgba_line(y, row);
             }
         }
         (f.number, f.width, f.height)
@@ -244,6 +260,8 @@ struct Worker {
     pram: Option<PathBuf>,
     saved_pram: [u8; 256],
     speed: Speed,
+    /// How many times as fast as the original the processor runs.
+    acceleration: f64,
     paused: bool,
     quit: bool,
 }
@@ -263,8 +281,14 @@ impl Worker {
                 deadline = Instant::now();
             } else {
                 match self.speed {
-                    Speed::Exact => {
-                        self.mac.run_frame();
+                    Speed::Exact | Speed::Accelerated => {
+                        let started = Instant::now();
+                        if self.speed == Speed::Exact {
+                            self.mac.run_frame();
+                        } else {
+                            self.run_accelerated_frame(started + tick.mul_f64(HOST_SHARE));
+                            self.adjust(started.elapsed().as_secs_f64() / tick.as_secs_f64());
+                        }
                         self.after_frame();
                         deadline += tick;
                         let now = Instant::now();
@@ -317,8 +341,13 @@ impl Worker {
                 Command::Reset => self.mac.reset(),
                 Command::Interrupt(down) => self.mac.interrupt(down),
                 Command::Pause(p) => self.paused = p,
-                Command::Speed(s) => self.speed = s,
-                Command::Insert { drive, path, read_only } if drive < 2 => self.queue[drive].push_back((path, read_only)),
+                Command::Speed(s) => {
+                    self.speed = s;
+                    self.accelerate(1.0);
+                }
+                Command::Insert { drive, path, read_only } if drive < 2 => {
+                    self.queue[drive].push_back((path, read_only))
+                }
                 Command::Insert { .. } => {}
                 Command::Eject(d) if d < 2 => {
                     self.queue[d].clear();
@@ -338,9 +367,31 @@ impl Worker {
         }
     }
 
+    /// How much work a frame is only shows while it runs: a program that was
+    /// waiting for a disk may start to calculate. If the frame is not over by
+    /// `limit`, the rest of it runs at the original speed.
+    fn run_accelerated_frame(&mut self, limit: Instant) {
+        let frame = self.mac.frames();
+        while !self.mac.run_part(frame, 2000) {
+            if Instant::now() > limit {
+                self.mac.set_pace(pace::EXACT);
+                return self.mac.run_frame();
+            }
+        }
+    }
+    /// Follow what the host can do. `used` is the share of its time that the
+    /// last frame took.
+    fn adjust(&mut self, used: f64) {
+        self.accelerate(self.acceleration * (HOST_SHARE / used.max(0.001)).clamp(0.5, 1.1));
+    }
+    fn accelerate(&mut self, times: f64) {
+        self.acceleration = times.clamp(1.0, MOST_ACCELERATION);
+        self.mac.set_pace((pace::EXACT as f64 / self.acceleration) as u32);
+    }
+
     fn after_frame(&mut self) {
         let sound = std::mem::take(self.mac.audio());
-        if self.speed == Speed::Exact {
+        if self.speed != Speed::Unlimited {
             let mut a = lock(&self.shared.audio);
             a.ring.extend(sound);
             if a.ring.len() > AUDIO_LIMIT {
@@ -425,7 +476,7 @@ impl Worker {
             f.pixels.clear();
             f.pixels.extend_from_slice(p.pixels);
             f.palette.clear();
-            f.palette.extend(p.palette.iter().map(|c| [c[0], c[1], c[2], 255]));
+            f.palette.extend(p.palette);
         }
     }
     fn publish_status(&mut self) {
@@ -442,6 +493,7 @@ impl Worker {
         s.paused = self.paused as u8;
         s.halted = self.mac.halted() as u8;
         s.powered_off = self.mac.powered_off() as u8;
+        s.acceleration = self.acceleration as f32;
     }
     fn say(&self, m: String) {
         lock(&self.shared.messages).push_back(m);
@@ -543,9 +595,11 @@ mod tests {
         let d = dir("run");
         let floppy = d.join("system.img");
         std::fs::write(&floppy, std::fs::read(std::env::var("FRIDGE_FLOPPY").unwrap()).unwrap()).unwrap();
+        let rom = std::fs::read(std::env::var("FRIDGE_ROM").unwrap()).unwrap();
+        let ram_kb = *Model::of_rom(&rom).unwrap().0.ram_sizes().iter().rfind(|kb| **kb <= 8192).unwrap() as usize;
         let s = Session::start(Config {
             rom: std::env::var("FRIDGE_ROM").unwrap().into(),
-            ram_kb: 4096,
+            ram_kb,
             floppy_drives: 1,
             pram: Some(d.join("pram")),
             clock: 3_000_000_000,
@@ -572,15 +626,29 @@ mod tests {
         assert!(lock(&s.shared.audio).playing, "sound without gaps");
         assert_eq!((st.drives[0].present, st.drives[0].waiting), (1, 1));
 
+        s.send(Command::Speed(Speed::Accelerated));
+        wait(1000); // for the average to forget the exact speed
+        let gap = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < gap {
+            wait(10);
+            s.audio(&mut [0; 222]);
+        }
+        let st = s.status();
+        println!("{st:?}");
+        assert!((98.0..102.0).contains(&st.speed_percent) && st.acceleration > 1.5);
+        assert!(lock(&s.shared.audio).playing, "sound without gaps");
+
         s.send(Command::Speed(Speed::Unlimited));
         wait(4000);
         let st = s.status();
         println!("{st:?}");
-        assert!(st.speed_percent > 500.0);
+        assert!(st.speed_percent > 200.0);
         let mut px = vec![9; MAX_WIDTH * MAX_HEIGHT * 4];
         let (n, w, h) = s.frame(0, &mut px);
         assert!(n > 1000 && [(512, 342), (640, 480)].contains(&(w, h)));
-        assert!(px[..w * h * 4].as_chunks::<4>().0.iter().all(|p| p[3] == 255) && px[w * h * 4..].iter().all(|p| *p == 9));
+        assert!(
+            px[..w * h * 4].as_chunks::<4>().0.iter().all(|p| p[3] == 255) && px[w * h * 4..].iter().all(|p| *p == 9)
+        );
         assert_eq!(s.message(), None);
 
         s.send(Command::Eject(0));

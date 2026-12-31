@@ -11,7 +11,7 @@ pub mod m68030;
 mod transcendental;
 
 pub use m68000::M68000;
-pub use m68030::{Bus32, M68030};
+pub use m68030::{Bus32, M68030, M68040};
 
 /// Function code lines (FC2..FC0) driven during a bus cycle.
 pub mod fc {

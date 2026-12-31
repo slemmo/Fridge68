@@ -17,6 +17,7 @@ struct Floppy: Codable, Equatable {
 enum MachineSpeed: Int, Codable {
     case exact = 0
     case unlimited = 1
+    case accelerated = 2
 }
 
 enum Scaling: String, Codable, CaseIterable {
@@ -51,6 +52,7 @@ struct Configuration: Codable, Equatable {
             model = new
         }
         if !new.ramSizes.contains(ramKB) { ramKB = new.usualRAM }
+        floppyDrives = min(floppyDrives, new.maxFloppyDrives)
     }
 
     /// The lowest SCSI ID that is not taken. 7 is the Mac itself.

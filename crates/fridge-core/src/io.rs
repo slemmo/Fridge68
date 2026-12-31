@@ -5,6 +5,8 @@
 
 use crate::adb::{Adb, Shift};
 use crate::asc::Asc;
+use crate::easc::Easc;
+use crate::manager::Helper;
 use crate::rtc::Rtc;
 use crate::scc::Scc;
 use crate::scsi::Scsi;
@@ -39,7 +41,12 @@ pub struct Io {
     pub swim: Swim,
     pub scsi: Scsi,
     pub asc: Asc,
+    /// Takes the place of `asc` in a Quadra.
+    pub easc: Option<Easc>,
+    easc_line: bool,
     pub rtc: Rtc,
+    /// Has the bus and the clock in some Macs.
+    pub helper: Option<Box<dyn Helper>>,
     /// Signed samples since last taken.
     pub audio: Vec<i16>,
     /// Lines that have become active since last taken.
@@ -64,11 +71,24 @@ impl Io {
             swim: Swim::new(),
             scsi: Scsi::default(),
             asc: Asc::default(),
+            easc: None,
+            easc_line: false,
             rtc: Rtc::default(),
+            helper: None,
             audio: vec![],
             edges: 0,
             scsi_lines: 0,
             due,
+        }
+    }
+    /// The compact Macs with a 68000 make sound without one.
+    pub fn no_sound_chip(&mut self) {
+        self.due[SOUND] = u64::MAX;
+    }
+    pub fn push_sample(&mut self, v: i16) {
+        self.audio.push(v);
+        if self.audio.len() > 1 << 20 {
+            self.audio.clear(); // 47 seconds unread: nobody is listening
         }
     }
     pub fn reset(&mut self, now: u64) {
@@ -77,10 +97,22 @@ impl Io {
         self.swim.reset();
         self.scsi.reset();
         self.asc.reset();
-        self.adb.set_state(3, now);
+        self.easc.iter_mut().for_each(Easc::reset);
+        match &mut self.helper {
+            Some(e) => e.reset(),
+            None => self.adb.set_state(3, now),
+        }
+        self.adb_changed();
         self.via_changed();
     }
 
+    pub fn switched_off(&self) -> bool {
+        self.helper.as_ref().is_some_and(|h| h.manager_ref().powered_off)
+    }
+    /// The helper wants the whole Mac to be reset.
+    pub fn restart(&self) -> bool {
+        self.helper.as_ref().is_some_and(|h| h.manager_ref().restart)
+    }
     pub fn next(&self) -> u64 {
         *self.due.iter().min().unwrap()
     }
@@ -101,7 +133,11 @@ impl Io {
                 }
                 ADB => {
                     let out = (self.via1.shift_mode() == 7).then_some(self.via1.sr);
-                    match self.adb.event(at, out) {
+                    let shift = match &mut self.helper {
+                        Some(e) => e.event(at, out, &mut self.adb, &mut self.rtc),
+                        None => self.adb.event(at, out),
+                    };
+                    match shift {
                         Shift::Nothing => {}
                         Shift::Out => self.via1.raise(via::IRQ_SR),
                         Shift::In(b) => {
@@ -111,11 +147,17 @@ impl Io {
                             self.via1.raise(via::IRQ_SR);
                         }
                     }
-                    self.due[ADB] = self.adb.deadline;
+                    self.adb_changed();
                 }
                 SECOND => {
                     self.rtc.seconds = self.rtc.seconds.wrapping_add(1);
-                    self.via1.raise(via::IRQ_CA2);
+                    match &mut self.helper {
+                        Some(e) => {
+                            e.second();
+                            self.adb_changed();
+                        }
+                        None => self.via1.raise(via::IRQ_CA2),
+                    }
                     self.due[SECOND] = at + HZ;
                 }
                 SCC => {
@@ -123,11 +165,11 @@ impl Io {
                     self.due[SCC] = self.scc.next_event();
                 }
                 SOUND => {
-                    let s = self.asc.sample();
-                    self.audio.push(s);
-                    if self.audio.len() > 1 << 20 {
-                        self.audio.clear(); // 47 seconds unread: nobody is listening
-                    }
+                    let s = match &mut self.easc {
+                        Some(e) => e.sample((HZ / SAMPLE) as u32),
+                        None => self.asc.sample(),
+                    };
+                    self.push_sample(s);
                     self.asc_changed();
                     self.due[SOUND] = at + SAMPLE;
                 }
@@ -138,11 +180,15 @@ impl Io {
             }
         }
     }
+    fn adb_changed(&mut self) {
+        self.due[ADB] = self.helper.as_ref().map_or(self.adb.deadline, |e| e.deadline());
+    }
     fn via_changed(&mut self) {
         self.due[VIA1] = self.via1.next_tick().saturating_mul(E);
     }
     fn asc_changed(&mut self) {
-        if self.asc.take_irq() {
+        let line = self.easc.as_ref().is_some_and(Easc::irq);
+        if self.asc.take_irq() || line & !std::mem::replace(&mut self.easc_line, line) {
             self.edges |= SOUND_IRQ;
         }
     }
@@ -165,15 +211,23 @@ impl Io {
                     let sel = self.sel();
                     self.swim.before_select_change(sel, now);
                 }
-                if let Effect::PortB = self.via1.write(reg, tick, v) {
-                    let b = self.via1.port_b(0xff);
-                    self.rtc.lines(b & 1 != 0, b & 2 != 0, b & 4 != 0);
-                    self.adb.set_state(b >> 4 & 3, now);
-                    self.due[ADB] = self.adb.deadline;
+                match (self.via1.write(reg, tick, v), &mut self.helper) {
+                    (Effect::PortB, Some(e)) => e.set_lines(self.via1.port_b(e.undriven()), now),
+                    (Effect::PortB, None) => {
+                        let b = self.via1.port_b(0xff);
+                        self.rtc.lines(b & 1 != 0, b & 2 != 0, b & 4 != 0);
+                        self.adb.set_state(b >> 4 & 3, now);
+                    }
+                    (Effect::ShiftOut, Some(e)) => e.byte_ready(now),
+                    _ => {}
                 }
+                self.adb_changed();
             }
             None => {
-                let pins_b = self.rtc.data_out as u8 | (self.adb.int_high as u8) << 3 | 0xf6;
+                let pins_b = match &self.helper {
+                    Some(e) => (e.line_high() as u8) << 3 | 0xf7,
+                    None => self.rtc.data_out as u8 | (self.adb.int_high as u8) << 3 | 0xf6,
+                };
                 result = self.via1.read(reg, tick, pins_a, pins_b);
             }
         }
@@ -204,9 +258,11 @@ impl Io {
     }
     pub fn asc(&mut self, a: u32, write: Option<u8>) -> u8 {
         let mut result = 0;
-        match write {
-            Some(v) => self.asc.write(a, v),
-            None => result = self.asc.read(a),
+        match (&mut self.easc, write) {
+            (Some(e), Some(v)) => e.write(a, v),
+            (Some(e), None) => result = e.read(a),
+            (None, Some(v)) => self.asc.write(a, v),
+            (None, None) => result = self.asc.read(a),
         }
         self.asc_changed();
         result

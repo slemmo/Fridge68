@@ -25,12 +25,12 @@ pub struct Drive {
     /// Reads and writes MFM disks as well.
     pub superdrive: bool,
     /// Switched to MFM: constant speed, and an index pulse for a tachometer.
-    mfm: bool,
-    track: usize,
+    pub(crate) mfm: bool,
+    pub(crate) track: usize,
     /// Steps go towards track 0.
     outward: bool,
-    motor: bool,
-    ready_at: u64,
+    pub(crate) motor: bool,
+    pub(crate) ready_at: u64,
     step_done_at: u64,
     /// The disk has left the drive since the guest last asked. While a disk is
     /// in place the ROM takes this for a request to eject it.
@@ -88,7 +88,7 @@ impl Drive {
             _ => true,
         }
     }
-    fn command(&mut self, reg: u8, now: u64) {
+    pub(crate) fn command(&mut self, reg: u8, now: u64) {
         if !self.connected {
             return;
         }
@@ -130,7 +130,10 @@ pub struct Iwm {
     /// CA0, CA1, CA2, LSTRB, ENABLE, SELECT, Q6, Q7 from bit 0.
     lines: u8,
     mode: u8,
-    pub drives: [Drive; 2],
+    /// Internal, external, and one that is never there.
+    pub drives: [Drive; 3],
+    /// A signal beside the chip selects a second internal drive.
+    pub other_internal: bool,
 
     /// Time up to which the data path has been simulated, on a bit boundary.
     synced: u64,
@@ -183,8 +186,12 @@ impl Iwm {
         self.lines & (Q6 | Q7 | ENABLE) == Q6 | Q7
     }
 
-    fn selected(&self) -> usize {
-        (self.lines & SELECT != 0) as usize
+    pub(crate) fn selected(&self) -> usize {
+        match self.lines & SELECT != 0 {
+            true => 1,
+            false if self.other_internal => 2,
+            false => 0,
+        }
     }
     pub fn active(&self) -> bool {
         self.lines & ENABLE != 0 && self.drives[self.selected()].motor
@@ -295,7 +302,8 @@ impl Iwm {
             return;
         }
         let head = self.head(sel);
-        let d = &mut self.drives[(self.lines & SELECT != 0) as usize];
+        let d = self.selected();
+        let d = &mut self.drives[d];
         let t = d.track;
         let on = d.spinning() && now >= d.step_done_at;
         let mut from = self.synced / BIT_CLOCKS;

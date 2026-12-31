@@ -1,6 +1,7 @@
 //! Boots a Mac without a window. A script of timed actions drives the mouse
 //! and keyboard and saves screenshots, which makes boots testable anywhere.
 
+use fridge_core::cdrom::Cdrom;
 use fridge_core::disk::{Disk, FileDisk};
 use fridge_core::floppy::Floppy;
 use fridge_core::folder::{self, FolderDisk};
@@ -11,13 +12,17 @@ use std::path::{Path, PathBuf};
 const USAGE: &str = "\
 usage: fridge68 --rom FILE [options]
 
-The size of the ROM decides which Mac this is: 128 KB is a Plus,
-256 KB an SE/30, 512 KB a IIci.
+The ROM decides which Mac this is: Plus, SE, SE FDHD, Classic, SE/30, IIsi,
+IIci or Quadra 605, 700, 800 or 840AV.
 
-  --ram MB            1, 2, 2.5 or 4 (default 4); up to 128 in the others
+  --ram MB            1, 2, 2.5 or 4 (default 4); up to 128 in the SE/30 and
+                      IIci, 8 to 136 in the Quadra 800,
+                      8 to 128 in the Quadra 840AV
+  --accelerate N      processor N times as fast; everything else as usual
   --floppy FILE       disk in the internal drive (repeat for the external one)
   --hd ID=FILE        SCSI hard disk image, opened read-only unless --write
   --folder ID=DIR     a folder as a SCSI hard disk, read-only unless --write
+  --cd FILE           disc in a CD-ROM drive, with SCSI ID 3
   --write             let the Mac change the disk image files and folders. What
                       it deletes from a folder is gone for good
   --seconds N         emulated time to run (default 30)
@@ -48,9 +53,10 @@ fn open_floppy(p: &str, write: bool) -> Floppy {
 fn main() {
     let mut args = std::env::args().skip(1);
     let (mut rom, mut ram, mut seconds) = (None, 4.0f64, 30.0f64);
-    let (mut floppies, mut disks, mut actions) = (vec![], vec![], vec![]);
+    let (mut floppies, mut disks, mut cds, mut actions) = (vec![], vec![], vec![], vec![]);
     let (mut write, mut state, mut trace, mut wav) = (false, false, 0usize, None);
     let mut peeks = vec![];
+    let mut accelerate = 1.0f64;
     let mut traps = f64::INFINITY;
     let mut out = PathBuf::from(".");
     while let Some(a) = args.next() {
@@ -65,6 +71,8 @@ fn main() {
                 let id = id.parse::<usize>().ok().filter(|&i| i < 7).unwrap_or_else(|| fail("SCSI IDs are 0 to 6"));
                 disks.push((id, f.to_string(), a == "--folder"));
             }
+            "--cd" => cds.push(val()),
+            "--accelerate" => accelerate = val().parse().unwrap_or_else(|_| fail("bad --accelerate")),
             "--write" => write = true,
             "--seconds" => seconds = val().parse().unwrap_or_else(|_| fail("bad --seconds")),
             "--out" => out = val().into(),
@@ -91,6 +99,7 @@ fn main() {
     let (model, _) = Model::of_rom(&rom).unwrap_or_else(|e| fail(e));
     let mut mac = model.build(rom, ram).unwrap_or_else(|e| fail(e));
     let mac = &mut *mac;
+    mac.set_pace((fridge_core::pace::EXACT as f64 / accelerate) as u32);
     let clock_hz = mac.clock_hz();
     for (i, f) in floppies.iter().take(2).enumerate() {
         mac.drives()[i].connected = true;
@@ -106,6 +115,11 @@ fn main() {
             Box::new(FileDisk::open(path, !write).unwrap_or_else(|e| fail(format!("{f}: {e}"))))
         };
         mac.scsi().attach(*id, d);
+    }
+
+    for f in &cds {
+        let d = FileDisk::open(Path::new(f), true).unwrap_or_else(|e| fail(format!("{f}: {e}")));
+        mac.scsi().cdroms[3] = Some(Cdrom::new(Some(Box::new(d))));
     }
 
     actions.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -178,8 +192,8 @@ fn main() {
         }
     }
     for (a, n) in peeks {
-        let ram = mac.ram();
-        println!("{a:06x}: {:02x?}", &ram[a.min(ram.len())..(a + n).min(ram.len())]);
+        let ram = mac.ram_at(a as u32);
+        println!("{a:06x}: {:02x?}", &ram[..n.min(ram.len())]);
     }
     if let Some(p) = wav {
         std::fs::write(&p, wav_file(&sound)).unwrap_or_else(|e| fail(format!("{p}: {e}")));
@@ -211,7 +225,8 @@ fn perform(mac: &mut dyn Machine, act: &str, out: &Path, write: bool) {
     let (name, arg) = act.split_once('=').unwrap_or((act, ""));
     let code = || {
         let a = arg.trim_start_matches("0x");
-        u8::from_str_radix(a, if a.len() < arg.len() { 16 } else { 10 }).unwrap_or_else(|_| fail(format!("bad key {arg}")))
+        u8::from_str_radix(a, if a.len() < arg.len() { 16 } else { 10 })
+            .unwrap_or_else(|_| fail(format!("bad key {arg}")))
     };
     let wait = |mac: &mut dyn Machine, frames| (0..frames).for_each(|_| mac.run_frame());
     match name {
