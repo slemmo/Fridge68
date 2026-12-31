@@ -912,6 +912,9 @@ impl Bus32 for QuadraBus {
     fn now(&self) -> u64 {
         self.now
     }
+    fn processor_clocks(&self) -> u64 {
+        self.now + self.pace.saved
+    }
     #[inline]
     fn ipl(&mut self) -> u8 {
         self.level

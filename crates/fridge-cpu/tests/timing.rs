@@ -8,7 +8,9 @@
 //!
 //! Motorola's tables give the 68882 56 clocks for FADD and 76 for FMUL between
 //! registers when each needs the result of the one before, and 35 for FADD when
-//! they overlap.
+//! they overlap. The 68040's clocks for addresses are from the MC68040
+//! Designer's Handbook; the wait for a register that was just loaded follows
+//! from its pipeline.
 
 use fridge_cpu::m68030::Cpu;
 use fridge_cpu::{Bus32, BusError};
@@ -87,10 +89,10 @@ fn loops() {
         ("4 x move.l d0,d1", &[0x2200, 0x2200, 0x2200, 0x2200], false, 14.0, 7.0),
         ("add.l d1,d2 x4", &[0xd481, 0xd481, 0xd481, 0xd481], false, 14.0, 7.0),
         ("move.l (a0),d1", &[0x2210], false, 9.0, 4.0),
-        ("move.l (a0)+,(a1)+", &[0x22d8], false, 12.0, 4.0),
+        ("move.l (a0)+,(a1)+", &[0x22d8], false, 12.0, 5.0),
         ("move.l d0,(a1)", &[0x2280], false, 9.0, 4.0),
         ("jsr (a2) + rts", &[0x4e92], false, 22.0, 11.0),
-        ("mulu.w d1,d2", &[0xc4c1], false, 34.0, 19.0),
+        ("mulu.w d1,d2", &[0xc4c1], false, 34.0, 17.0),
         ("muls.w d1,d2", &[0xc5c1], false, 34.0, 19.0),
         ("divu.w d1,d3", &[0x7607, 0x86c1], false, 52.0, 31.0),
         ("lsl.l #1,d2", &[0xe38a], false, 10.0, 5.0),
@@ -112,7 +114,12 @@ fn loops() {
         ("fadd.s (a0),fp1", &[0xf210, 0x44a2], false, 56.0, 6.0),
         ("fadd.x (a0),fp1", &[0xf210, 0x48a2], false, 56.0, 6.0),
         ("fmove.x fp1,(a1)", &[0xf211, 0x6880], false, 53.0, 12.0),
-        ("swap; ext", &[0x4842, 0x48c2], false, 14.0, 5.0),
+        ("move.l a0,a3; move.l (a3),d1", &[0x2648, 0x2213], false, 11.0, 7.0),
+        ("move.l a0,a3; another; move.l (a3),d1", &[0x2648, 0x2400, 0x2213], false, 13.0, 7.0),
+        ("lea (a0),a3; move.l (a3),d1", &[0x47d0, 0x2213], false, 12.0, 5.0),
+        ("move.l 4(a0),4(a1)", &[0x2368, 4, 4], false, 12.0, 5.0),
+        ("move.l (a0,d1.l),d2", &[0x2430, 0x1800], false, 12.0, 6.0),
+        ("swap; ext", &[0x4842, 0x48c2], false, 14.0, 6.0),
     ] {
         assert_eq!((round::<30>(code, own), round::<40>(code, own)), (clocks_030, clocks_040), "{name}");
     }

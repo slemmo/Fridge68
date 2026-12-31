@@ -1,6 +1,6 @@
 //! Integer instructions of the 68030.
 
-use super::{mask, msb, Abort, Bus32, Ea, Flags, Why, Cpu, R};
+use super::{mask, msb, Abort, Bus32, Cpu, Ea, Flags, Why, R};
 
 /// Sets of addressing modes: bits 0..6 for modes 0..6, then 7.0 to 7.4.
 pub(super) const ALL: u32 = 0xfff;
@@ -28,6 +28,36 @@ fn sext(v: u32, sz: u32) -> u32 {
     ((v << k) as i32 >> k) as u32
 }
 
+/// Clocks that the 68040 needs for both addresses of a MOVE to memory, beyond
+/// one and those that `source` and `indexed` count. From the table in Motorola's
+/// MC68040 Designer's Handbook.
+#[inline(always)]
+fn move_time(op: u32) -> u32 {
+    let (from, to) = (op >> 3 & 7, op >> 6 & 7);
+    let absolute = to == 7;
+    let relative = op & 0x3f == 0x3a;
+    if to == 6 {
+        // (Ay) or the like: 4. (d16,PC): 8. Indexed: 8 or 9. Else 3.
+        return match from {
+            0 | 1 => 0,
+            6 => 3,
+            7 if relative => 3,
+            7 if op & 7 == 3 => 2,
+            7 if op & 7 == 4 => 0,
+            _ => 1,
+        };
+    }
+    match from {
+        0 => 0,
+        6 => 1 + (to != 2) as u32,
+        7 if relative => (to == 5 || absolute) as u32,
+        7 if op & 7 == 3 => (to != 2) as u32,
+        1 | 2 => !(to == 2 || absolute) as u32,
+        3..=5 => 1,
+        _ => (to != 2) as u32,
+    }
+}
+
 impl<const G: u32> Cpu<G> {
     #[cold]
     pub(super) fn trap<T>(&mut self, why: Why) -> R<T> {
@@ -36,11 +66,19 @@ impl<const G: u32> Cpu<G> {
     }
     #[inline(always)]
     fn need(&mut self, op: u32, set: u32) -> R<()> {
-        if allowed(op, set) { Ok(()) } else { self.trap(Why::Before(4)) }
+        if allowed(op, set) {
+            Ok(())
+        } else {
+            self.trap(Why::Before(4))
+        }
     }
     #[inline(always)]
     fn privileged(&mut self) -> R<()> {
-        if self.s { Ok(()) } else { self.trap(Why::Before(8)) }
+        if self.s {
+            Ok(())
+        } else {
+            self.trap(Why::Before(8))
+        }
     }
 
     // ---- effective addresses -----------------------------------------------------------
@@ -53,6 +91,9 @@ impl<const G: u32> Cpu<G> {
     #[inline(always)]
     pub(super) fn ea_mr<B: Bus32>(&mut self, bus: &mut B, mode: u32, r: usize, sz: u32) -> R<Ea> {
         let f = self.fcd();
+        if matches!(mode, 2..=5) {
+            self.settle(bus, r);
+        }
         Ok(match mode {
             0 => Ea::D(r),
             1 => Ea::A(r),
@@ -109,6 +150,7 @@ impl<const G: u32> Cpu<G> {
         let x = if w & 0x800 != 0 { x } else { x as i16 as u32 } << (w >> 9 & 3);
         if w & 0x100 == 0 {
             self.clk(bus, 4);
+            // The registers are read in the third clock: no wait for them.
             self.clk4(bus, 2);
             return Ok(base.wrapping_add(x).wrapping_add(w as i8 as u32));
         }
@@ -165,7 +207,7 @@ impl<const G: u32> Cpu<G> {
                 Ok(())
             }
             Ea::A(r) => {
-                self.a[r] = v;
+                self.set_a(bus, r, v);
                 Ok(())
             }
             Ea::M(a, f) => self.wr(bus, a, f, sz, v),
@@ -185,6 +227,9 @@ impl<const G: u32> Cpu<G> {
             return self.trap(Why::Before(4));
         }
         let ea = self.ea(bus, op, sz)?;
+        if matches!(op & 0x3f, 0x3a | 0x3b) {
+            self.clk4(bus, 2); // relative to the PC
+        }
         self.load(bus, ea, sz)
     }
 
@@ -382,11 +427,14 @@ impl<const G: u32> Cpu<G> {
             return self.trap(Why::Before(4));
         }
         self.clk(bus, 2);
+        if Self::M040 && mode > 1 {
+            self.clk4(bus, move_time(op));
+        }
         let v = self.source(bus, op, sz, ALL)?;
         match mode {
             0 => self.set_d(r, sz, v),
             1 => {
-                self.a[r] = sext(v, sz);
+                self.set_a(bus, r, sext(v, sz));
                 return Ok(());
             }
             _ => {
@@ -454,6 +502,9 @@ impl<const G: u32> Cpu<G> {
             2 => self.fetch(bus)?,
             _ => self.fetch32(bus)?,
         };
+        if matches!(op >> 3 & 7, 3..=5) || op & 0x3e == 0x38 {
+            self.clk4(bus, 1);
+        }
         let ea = self.ea(bus, op, sz)?;
         let d = self.load(bus, ea, sz)?;
         let r = match kind {
@@ -524,11 +575,8 @@ impl<const G: u32> Cpu<G> {
         let (lo, hi) = (self.rd(bus, a, f, sz)?, self.rd(bus, a.wrapping_add(sz), f, sz)?);
         self.clk(bus, 14);
         let r = (w >> 12) as usize & 7;
-        let (v, lo, hi) = if w & 0x8000 != 0 {
-            (self.a[r], sext(lo, sz), sext(hi, sz))
-        } else {
-            (self.d[r] & mask(sz), lo, hi)
-        };
+        let (v, lo, hi) =
+            if w & 0x8000 != 0 { (self.a[r], sext(lo, sz), sext(hi, sz)) } else { (self.d[r] & mask(sz), lo, hi) };
         // Unsigned distances from the lower bound work for either signedness.
         self.f.z = v == lo || v == hi;
         let m = if w & 0x8000 != 0 { u32::MAX } else { mask(sz) };
@@ -561,7 +609,8 @@ impl<const G: u32> Cpu<G> {
     fn cas2<B: Bus32>(&mut self, bus: &mut B, sz: u32) -> R<()> {
         let w = [self.fetch(bus)?, self.fetch(bus)?];
         let f = self.fcd();
-        let reg = |s: &Self, w: u32| if w & 0x8000 != 0 { s.a[w as usize >> 12 & 7] } else { s.d[w as usize >> 12 & 7] };
+        let reg =
+            |s: &Self, w: u32| if w & 0x8000 != 0 { s.a[w as usize >> 12 & 7] } else { s.d[w as usize >> 12 & 7] };
         let a = [reg(self, w[0]), reg(self, w[1])];
         self.clk(bus, 14);
         let v = [self.rd_l(bus, a[0], f, sz, true)?, self.rd_l(bus, a[1], f, sz, true)?];
@@ -698,6 +747,7 @@ impl<const G: u32> Cpu<G> {
             }
             0x21 if op & 0x38 == 0 => {
                 self.clk(bus, 4);
+                self.clk4(bus, 1);
                 let r = op as usize & 7;
                 self.d[r] = self.d[r].rotate_left(16);
                 self.logic(4, self.d[r]);
@@ -714,6 +764,7 @@ impl<const G: u32> Cpu<G> {
                 self.clk(bus, 4);
                 let r = op as usize & 7;
                 if k == 0x22 {
+                    self.clk4(bus, 1);
                     self.set_d(r, 2, self.d[r] as i8 as u32);
                     self.logic(2, self.d[r]);
                 } else {
@@ -766,6 +817,7 @@ impl<const G: u32> Cpu<G> {
     }
     fn link<B: Bus32>(&mut self, bus: &mut B, r: usize, d: u32) -> R<()> {
         self.clk(bus, 4);
+        self.clk4(bus, 2);
         self.push(bus, 4, self.a[r])?;
         self.a[r] = self.a[7];
         self.a[7] = self.a[7].wrapping_add(d);
@@ -778,6 +830,9 @@ impl<const G: u32> Cpu<G> {
         let list = self.fetch(bus)?;
         self.clk4(bus, 1 + list.count_ones());
         let (mode, r) = (op >> 3 & 7, op as usize & 7);
+        if matches!(mode, 3 | 4) {
+            self.settle(bus, r);
+        }
         if mode == 4 {
             self.clk(bus, 4);
             let f = self.fcd();
@@ -811,7 +866,11 @@ impl<const G: u32> Cpu<G> {
             a = a.wrapping_add(sz);
         }
         for i in (0..16).filter(|i| list >> i & 1 != 0) {
-            if i < 8 { self.d[i] = v[i] } else { self.a[i - 8] = v[i] }
+            if i < 8 {
+                self.d[i] = v[i]
+            } else {
+                self.set_a(bus, i - 8, v[i])
+            }
         }
         if mode == 3 {
             self.a[r] = a;
@@ -897,9 +956,11 @@ impl<const G: u32> Cpu<G> {
             }
             0x18..=0x1f => {
                 self.clk(bus, 4);
+                self.clk4(bus, 1);
+                self.settle(bus, r);
                 let v = self.rd(bus, self.a[r], self.fcd(), 4)?;
                 self.a[7] = self.a[r].wrapping_add(4);
-                self.a[r] = v;
+                self.set_a(bus, r, v);
                 Ok(())
             }
             0x20..=0x27 => {
@@ -958,7 +1019,11 @@ impl<const G: u32> Cpu<G> {
             }
             0x36 => {
                 self.clk(bus, 2);
-                if self.f.v { self.trap(Why::After(7)) } else { Ok(()) }
+                if self.f.v {
+                    self.trap(Why::After(7))
+                } else {
+                    Ok(())
+                }
             }
             0x37 => {
                 self.clk(bus, 9);
@@ -993,7 +1058,11 @@ impl<const G: u32> Cpu<G> {
             _ => return self.trap(Why::Before(4)),
         };
         if !write {
-            if w & 0x8000 != 0 { self.a[r] = old } else { self.d[r] = old }
+            if w & 0x8000 != 0 {
+                self.a[r] = old
+            } else {
+                self.d[r] = old
+            }
             return Ok(());
         }
         match w & 0xfff {
@@ -1005,8 +1074,14 @@ impl<const G: u32> Cpu<G> {
             0x801 => self.vbr = v,
             0x802 => self.caar = v,
             n => {
-                if (n == 0x803) == self.m { self.a[7] = v }
-                if n == 0x803 { self.msp = v } else { self.isp = v }
+                if (n == 0x803) == self.m {
+                    self.a[7] = v
+                }
+                if n == 0x803 {
+                    self.msp = v
+                } else {
+                    self.isp = v
+                }
             }
         }
         Ok(())
@@ -1048,8 +1123,11 @@ impl<const G: u32> Cpu<G> {
                 return self.trap(Why::Before(4));
             }
             let r = op as usize & 7;
-            self.a[r] = if op & 0x100 != 0 { self.a[r].wrapping_sub(q) } else { self.a[r].wrapping_add(q) };
+            self.set_a(bus, r, if op & 0x100 != 0 { self.a[r].wrapping_sub(q) } else { self.a[r].wrapping_add(q) });
             return Ok(());
+        }
+        if matches!(mode, 3 | 4) {
+            self.clk4(bus, 1);
         }
         let ea = self.ea(bus, op, sz)?;
         let v = self.load(bus, ea, sz)?;
@@ -1111,7 +1189,7 @@ impl<const G: u32> Cpu<G> {
             let signed = op & 0x100 != 0;
             if and {
                 self.clk(bus, 28);
-                self.clk4(bus, 15);
+                self.clk4(bus, if signed { 15 } else { 13 });
                 let v = if signed {
                     (s as i16 as i32).wrapping_mul(self.d[dn] as i16 as i32) as u32
                 } else {
@@ -1166,7 +1244,11 @@ impl<const G: u32> Cpu<G> {
                 }
                 (true, 2) => {
                     self.clk(bus, 4);
-                    if mem { self.a.swap(dn, r) } else { self.d.swap(dn, r) }
+                    if mem {
+                        self.a.swap(dn, r)
+                    } else {
+                        self.d.swap(dn, r)
+                    }
                     Ok(())
                 }
                 (true, _) if mem => {
@@ -1226,7 +1308,7 @@ impl<const G: u32> Cpu<G> {
             let sz = if op & 0x100 != 0 { 4 } else { 2 };
             self.clk(bus, if sz == 4 { 2 } else { 4 });
             let s = sext(self.source(bus, op, sz, ALL)?, sz);
-            self.a[dn] = if add { self.a[dn].wrapping_add(s) } else { self.a[dn].wrapping_sub(s) };
+            self.set_a(bus, dn, if add { self.a[dn].wrapping_add(s) } else { self.a[dn].wrapping_sub(s) });
             return Ok(());
         }
         let sz = size(op);

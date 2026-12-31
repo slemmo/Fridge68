@@ -194,6 +194,8 @@ pub struct Cpu<const G: u32> {
     operand: u32,
     /// Internal clocks that run beside the last bus cycle.
     overlap: u32,
+    /// 68040: when a change of an address register can be used.
+    settled: [u64; 8],
 
     why: Why,
     /// Address registers to put back if the instruction is restarted.
@@ -256,6 +258,7 @@ impl<const G: u32> Cpu<G> {
             hold: 0,
             operand: 0,
             overlap: 0,
+            settled: [0; 8],
             why: Why::None,
             undo: Default::default(),
             undo_n: 0,
@@ -351,6 +354,25 @@ impl<const G: u32> Cpu<G> {
             fc::SUPER_PROGRAM
         } else {
             fc::USER_PROGRAM
+        }
+    }
+    /// Change an address register in the last stage of the pipeline.
+    #[inline(always)]
+    fn set_a<B: Bus32>(&mut self, bus: &mut B, r: usize, v: u32) {
+        self.a[r] = v;
+        if Self::M040 {
+            self.settled[r] = bus.processor_clocks() + 3;
+        }
+    }
+    /// The 68040 works out addresses two stages before it changes registers, so
+    /// an address waits for a register that the last two instructions loaded.
+    #[inline(always)]
+    fn settle<B: Bus32>(&mut self, bus: &mut B, r: usize) {
+        if Self::M040 {
+            let left = self.settled[r].saturating_sub(bus.processor_clocks());
+            if left != 0 {
+                self.clk4(bus, left as u32);
+            }
         }
     }
     /// Change an address register before the instruction is sure to finish.
