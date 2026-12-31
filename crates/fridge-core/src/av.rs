@@ -144,6 +144,7 @@ impl MacAv {
             level: 0,
             restart: false,
         };
+        bus.scsi96.emptied = true;
         bus.reset_memory();
         bus.reschedule();
         let mut m = Self { cpu: M68040::new(), bus };

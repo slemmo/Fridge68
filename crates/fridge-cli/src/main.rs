@@ -1,6 +1,7 @@
 //! Boots a Mac without a window. A script of timed actions drives the mouse
 //! and keyboard and saves screenshots, which makes boots testable anywhere.
 
+use fridge_core::cdrom::Cdrom;
 use fridge_core::disk::FileDisk;
 use fridge_core::floppy::Floppy;
 use fridge_core::machine::{Machine, Picture};
@@ -19,6 +20,7 @@ IIci or Quadra 605, 700, 800 or 840AV.
   --accelerate N      processor N times as fast; everything else as usual
   --floppy FILE       disk in the internal drive (repeat for the external one)
   --hd ID=FILE        SCSI hard disk image, opened read-only unless --write
+  --cd FILE           disc in a CD-ROM drive, with SCSI ID 3
   --write             let the Mac change the disk image files
   --seconds N         emulated time to run (default 30)
   --out DIR           where screenshots go (default .)
@@ -48,7 +50,7 @@ fn open_floppy(p: &str, write: bool) -> Floppy {
 fn main() {
     let mut args = std::env::args().skip(1);
     let (mut rom, mut ram, mut seconds) = (None, 4.0f64, 30.0f64);
-    let (mut floppies, mut disks, mut actions) = (vec![], vec![], vec![]);
+    let (mut floppies, mut disks, mut cds, mut actions) = (vec![], vec![], vec![], vec![]);
     let (mut write, mut state, mut trace, mut wav) = (false, false, 0usize, None);
     let mut peeks = vec![];
     let mut accelerate = 1.0f64;
@@ -66,6 +68,7 @@ fn main() {
                 let id = id.parse::<usize>().ok().filter(|&i| i < 7).unwrap_or_else(|| fail("SCSI IDs are 0 to 6"));
                 disks.push((id, f.to_string()));
             }
+            "--cd" => cds.push(val()),
             "--accelerate" => accelerate = val().parse().unwrap_or_else(|_| fail("bad --accelerate")),
             "--write" => write = true,
             "--seconds" => seconds = val().parse().unwrap_or_else(|_| fail("bad --seconds")),
@@ -103,6 +106,11 @@ fn main() {
     for (id, f) in &disks {
         let d = FileDisk::open(Path::new(f), !write).unwrap_or_else(|e| fail(format!("{f}: {e}")));
         mac.scsi().attach(*id, Box::new(d));
+    }
+
+    for f in &cds {
+        let d = FileDisk::open(Path::new(f), true).unwrap_or_else(|e| fail(format!("{f}: {e}")));
+        mac.scsi().cdroms[3] = Some(Cdrom::new(Some(Box::new(d))));
     }
 
     actions.sort_by(|a, b| a.0.total_cmp(&b.0));

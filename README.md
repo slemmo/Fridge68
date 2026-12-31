@@ -4,7 +4,7 @@ A 68k Macintosh emulator written from scratch, aimed at Apple silicon Macs.
 The goal is every generation from the 68000 to the 68040, at the exact original
 speed or as fast as the host allows. This is early work: so far it emulates the
 Mac Plus, SE, SE FDHD, Classic, SE/30, IIsi and IIci, and the
-Quadra 605, 700, 800 and 840AV up to loading a system from disk.
+Quadra 605, 700, 800 and 840AV up to the desktop of the Mac OS 8.1 CD.
 
 ## State
 

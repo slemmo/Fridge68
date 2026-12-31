@@ -1,7 +1,8 @@
-//! NCR 5380 and the hard disks on its bus.
+//! NCR 5380 and the drives on its bus.
 //!
 //! The targets answer at once, so REQ is always up when a byte is due.
 
+use crate::cdrom::{Answer, Cdrom};
 use crate::disk::Disk;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,6 +51,7 @@ pub struct Target {
 
 pub struct Scsi {
     pub targets: [Option<Target>; 7],
+    pub cdroms: [Option<Cdrom>; 7],
     odr: u8,
     icr: u8,
     mr: u8,
@@ -77,6 +79,7 @@ impl Default for Scsi {
     fn default() -> Self {
         Self {
             targets: Default::default(),
+            cdroms: Default::default(),
             odr: 0,
             icr: 0,
             mr: 0,
@@ -101,7 +104,11 @@ impl Scsi {
     pub fn attach(&mut self, id: usize, disk: Box<dyn Disk>) {
         self.targets[id] = Some(Target { disk, sense: 0, asc: 0 });
     }
+    fn answers(&self, id: usize) -> bool {
+        id < 7 && (self.targets[id].is_some() || self.cdroms[id].is_some())
+    }
     pub fn reset(&mut self) {
+        self.cdroms.iter_mut().flatten().for_each(Cdrom::reset);
         (self.odr, self.icr, self.mr, self.tcr) = (0, 0, 0, 0);
         self.irq = false;
         self.dma_started = false;
@@ -232,7 +239,7 @@ impl Scsi {
         }
         if self.phase == Phase::Free && v & (ICR_SEL | ICR_DATA | ICR_BSY) == ICR_SEL | ICR_DATA {
             // Selection: the host's own ID (7) is ignored.
-            if let Some(id) = (0..7).rev().find(|&i| self.odr >> i & 1 != 0 && self.targets[i].is_some()) {
+            if let Some(id) = (0..7).rev().find(|&i| self.odr >> i & 1 != 0 && self.answers(i)) {
                 self.target = id;
                 self.phase = Phase::Selected;
             }
@@ -288,7 +295,7 @@ impl Scsi {
     /// messages first.
     pub fn connect(&mut self, id: usize, attention: bool) -> bool {
         self.bus_free();
-        if self.targets.get(id).is_none_or(|t| t.is_none()) {
+        if !self.answers(id) {
             return false;
         }
         self.target = id;
@@ -306,7 +313,11 @@ impl Scsi {
     }
     /// Bytes that the target will still send in a data phase.
     pub fn data_left(&self) -> usize {
-        if self.phase == Phase::DataIn { self.buf.len() - self.pos } else { 0 }
+        if self.phase == Phase::DataIn {
+            self.buf.len() - self.pos
+        } else {
+            0
+        }
     }
     /// The byte that the target has put on the bus.
     pub fn peek(&self) -> u8 {
@@ -357,6 +368,21 @@ impl Scsi {
     fn execute(&mut self) {
         self.activity += 1;
         let c = self.cmd.clone();
+        if let Some(cd) = &mut self.cdroms[self.target] {
+            self.status = 0;
+            return match cd.command(&c) {
+                Answer::Good => self.good(),
+                Answer::Send(d) => self.reply(d, usize::MAX),
+                Answer::Take(n) => {
+                    self.buf = vec![0; n];
+                    self.enter(Phase::DataOut);
+                }
+                Answer::Error => {
+                    self.status = 2;
+                    self.enter(Phase::Status);
+                }
+            };
+        }
         // Only LUN 0 exists.
         if c[1] >> 5 != 0 && !matches!(c[0], 0x03 | 0x12) {
             return self.check(5, 0x25);
@@ -439,6 +465,9 @@ impl Scsi {
         }
     }
     fn finish_write(&mut self) {
+        if let Some(cd) = &mut self.cdroms[self.target] {
+            return cd.taken(&self.buf);
+        }
         if matches!(self.cmd[0], 0x0a | 0x2a) {
             let (at, _) = self.extent();
             let t = self.targets[self.target].as_mut().unwrap();

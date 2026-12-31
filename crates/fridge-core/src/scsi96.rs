@@ -60,6 +60,9 @@ pub struct Scsi96 {
     /// Causes and step of the interrupt that comes at `due`.
     coming: (u8, u8),
     pub due: u64,
+    /// A memory controller empties the FIFO by itself, also when the target
+    /// sends less than expected. Otherwise software gets the rest from it.
+    pub emptied: bool,
 }
 
 impl Scsi96 {
@@ -82,11 +85,18 @@ impl Scsi96 {
             dma: Dma::Off,
             coming: (0, 0),
             due: u64::MAX,
+            emptied: false,
         }
     }
     pub fn reset(&mut self) {
         let id = self.config[0] & 7;
-        *self = Self { count: self.count, target: self.target, timeout: self.timeout, ..Self::new(self.clock_hz) };
+        *self = Self {
+            emptied: self.emptied,
+            count: self.count,
+            target: self.target,
+            timeout: self.timeout,
+            ..Self::new(self.clock_hz)
+        };
         self.config[0] = id;
         self.locked = true;
     }
@@ -335,6 +345,13 @@ impl Scsi96 {
                 }
             }
             Dma::Transfer(phase) => {
+                let rest = bus.data_left();
+                if phase == DATA_IN && !self.emptied && rest <= FIFO && (rest as u32) < self.left {
+                    while bus.phase_lines() == phase {
+                        let b = self.window_byte(bus, None);
+                        self.fifo.push_back(b);
+                    }
+                }
                 // A single last byte stays in the FIFO.
                 if phase == DATA_IN && self.request(bus) && self.left.min(bus.data_left() as u32) == 1 {
                     let b = self.window_byte(bus, None);
