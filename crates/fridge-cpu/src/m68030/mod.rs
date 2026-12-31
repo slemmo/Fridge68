@@ -51,6 +51,10 @@ pub trait Bus32 {
     }
     /// Clocks since power-on.
     fn now(&self) -> u64;
+    /// The same, but at the processor's own speed if that is accelerated.
+    fn processor_clocks(&self) -> u64 {
+        self.now()
+    }
     /// Interrupt level on the IPL lines, 0 to 7.
     fn ipl(&mut self) -> u8;
     /// Vector number for an interrupt. The default is an autovector.
@@ -335,11 +339,19 @@ impl<const G: u32> Cpu<G> {
 
     #[inline(always)]
     fn fcd(&self) -> u8 {
-        if self.s { fc::SUPER_DATA } else { fc::USER_DATA }
+        if self.s {
+            fc::SUPER_DATA
+        } else {
+            fc::USER_DATA
+        }
     }
     #[inline(always)]
     fn fcp(&self) -> u8 {
-        if self.s { fc::SUPER_PROGRAM } else { fc::USER_PROGRAM }
+        if self.s {
+            fc::SUPER_PROGRAM
+        } else {
+            fc::USER_PROGRAM
+        }
     }
     /// Change an address register before the instruction is sure to finish.
     #[inline(always)]
@@ -730,10 +742,8 @@ impl<const G: u32> Cpu<G> {
         if f.fetch {
             ssw |= 0x5000;
         } else {
-            ssw |= 0x100
-                | (f.locked as u32) << 7
-                | (!f.write as u32) << 6
-                | [0u32, 0x10, 0x20, 0x30, 0][f.size as usize];
+            ssw |=
+                0x100 | (f.locked as u32) << 7 | (!f.write as u32) << 6 | [0u32, 0x10, 0x20, 0x30, 0][f.size as usize];
         }
         self.restart_state();
         let token = self.next_token;

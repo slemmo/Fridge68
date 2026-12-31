@@ -1,7 +1,7 @@
 //! The 68882 as the 68030 sees it, coprocessor 1, and the 68040's own unit.
 
 use super::exec::{allowed, ALL, CONTROL_ALT};
-use super::{Abort, Bus32, Ea, Why, Cpu, R};
+use super::{Abort, Bus32, Cpu, Ea, Why, R};
 use crate::float80::{self as f, compare, Ctx, Mode, Prec, X};
 use std::cmp::Ordering;
 
@@ -27,10 +27,25 @@ pub struct Fpu {
     null: bool,
     /// An exception to report before the next instruction.
     pending: u8,
+    /// The 68882 calculates beside the processor, until this moment.
+    busy: u64,
+    /// The register that the result goes to.
+    target: usize,
 }
 impl Default for Fpu {
     fn default() -> Self {
-        Fpu { present: true, leave_to_software: false, fp: [f::NAN; 8], fpcr: 0, fpsr: 0, fpiar: 0, null: true, pending: 0 }
+        Fpu {
+            present: true,
+            leave_to_software: false,
+            fp: [f::NAN; 8],
+            fpcr: 0,
+            fpsr: 0,
+            fpiar: 0,
+            null: true,
+            pending: 0,
+            busy: 0,
+            target: 0,
+        }
     }
 }
 
@@ -123,36 +138,54 @@ fn in_software(op: u32) -> bool {
     op < 0x40 && !matches!(op, 0x00 | 0x04 | 0x18 | 0x1a | 0x20 | 0x22 | 0x23 | 0x24 | 0x27 | 0x28 | 0x38 | 0x3a)
 }
 
-/// Typical 68882 clocks for the operations, register to register.
-fn clocks(op: u32) -> u32 {
+/// 68882 clocks that an operation takes beside the processor and what comes
+/// next, register to register. The time before that is `HEAD`. From Motorola's
+/// tables, or typical values for the functions.
+fn tail(op: u32) -> u32 {
     match op {
-        0x00 | 0x18 | 0x1a | 0x3a => 21,
-        0x01 | 0x03 => 38,
+        0x00 => 0,
+        0x18 | 0x1a => 17,
+        0x3a => 12,
+        0x01 | 0x03 => 36,
         0x02 | 0x19 => 600,
-        0x04 => 90,
+        0x04 => 89,
         0x06 | 0x08 => 540,
         0x09 => 640,
         0x0a | 0x0c | 0x1c => 420,
         0x0d => 680,
-        0x0e | 0x1d => 380,
+        0x0e | 0x1d => 373,
         0x0f => 460,
         0x10..=0x12 => 510,
         0x14..=0x16 => 560,
-        0x1e | 0x1f | 0x26 => 30,
-        0x20 => 88,
-        0x21 | 0x25 => 80,
-        0x22 | 0x28 => 36,
-        0x23 => 56,
-        0x24 => 54,
-        0x27 => 44,
-        0x30..=0x37 => 430,
-        _ => 28,
+        0x1e | 0x1f | 0x26 => 28,
+        0x20 => 87,
+        0x21 | 0x25 => 75,
+        0x22 | 0x28 => 35,
+        0x23 => 55,
+        0x24 => 53,
+        0x27 => 43,
+        0x30..=0x37 => 433,
+        _ => 17,
     }
 }
+/// Clocks to start an operation.
+const HEAD: u32 = 21;
+/// More clocks of the start for an operand from memory or a data register: a
+/// coprocessor cycle for each long word, and the conversion.
+const OPERAND: [u32; 8] = [25, 17, 15, 40, 25, 19, 25, 15];
 
 impl<const G: u32> Cpu<G> {
     fn no_coprocessor<T>(&mut self) -> R<T> {
         self.trap(Why::Before(11))
+    }
+    /// Wait for the end of the calculation.
+    fn fpu_wait<B: Bus32>(&mut self, bus: &mut B) {
+        if !Self::M040 {
+            let left = self.fpu.busy.saturating_sub(bus.processor_clocks());
+            if left != 0 {
+                bus.idle(left as u32);
+            }
+        }
     }
     /// Report an exception the previous instruction left behind.
     fn fpu_ready(&mut self) -> R<()> {
@@ -173,6 +206,7 @@ impl<const G: u32> Cpu<G> {
             1 => {
                 let w = self.fetch(bus)?;
                 let at = self.pc;
+                self.fpu_wait(bus);
                 match op >> 3 & 7 {
                     1 => {
                         self.fpu_ready()?;
@@ -189,7 +223,11 @@ impl<const G: u32> Cpu<G> {
                             _ => {}
                         }
                         self.clk(bus, 14);
-                        if self.fpu_condition(w)? { self.trap(Why::After(7)) } else { Ok(()) }
+                        if self.fpu_condition(w)? {
+                            self.trap(Why::After(7))
+                        } else {
+                            Ok(())
+                        }
                     }
                     _ => {
                         if !allowed(op, 0x1fd) {
@@ -204,6 +242,7 @@ impl<const G: u32> Cpu<G> {
                 }
             }
             k @ (2 | 3) => {
+                self.fpu_wait(bus);
                 self.fpu_ready()?;
                 let at = self.pc;
                 let d = if k == 2 { self.fetch(bus)? as i16 as u32 } else { self.fetch32(bus)? };
@@ -291,6 +330,7 @@ impl<const G: u32> Cpu<G> {
     }
 
     fn fsave<B: Bus32>(&mut self, bus: &mut B, op: u32) -> R<()> {
+        self.fpu_wait(bus);
         if !self.s {
             return self.trap(Why::Before(8));
         }
@@ -332,6 +372,7 @@ impl<const G: u32> Cpu<G> {
         self.wr(bus, a, fc, 4, if self.fpu.null { 0 } else { 0x4100_0000 })
     }
     fn frestore<B: Bus32>(&mut self, bus: &mut B, op: u32) -> R<()> {
+        self.fpu_wait(bus);
         if !self.s {
             return self.trap(Why::Before(8));
         }
@@ -401,12 +442,25 @@ impl<const G: u32> Cpu<G> {
                     self.fpu.fp[from as usize]
                 } else {
                     let v = self.fpu_read(bus, op, from, &mut c)?;
-                    // An operand on the bus overlaps with the calculation.
-                    self.clk(bus, 24);
+                    self.clk(bus, OPERAND[from as usize]);
                     v
                 };
                 self.fpu.fpiar = self.start;
-                self.clk(bus, clocks(code));
+                if !Self::M040 {
+                    let conflict = self.fpu.target == to || w >> 13 == 0 && self.fpu.target == from as usize;
+                    // FMOVE does not read the register that it replaces.
+                    if conflict && (code != 0 || w >> 13 == 0 && self.fpu.target == from as usize) {
+                        self.fpu_wait(bus);
+                    }
+                    self.clk(bus, HEAD);
+                    let tail = tail(code);
+                    if tail != 0 {
+                        // It starts to calculate when the last one is done.
+                        self.fpu_wait(bus);
+                        self.fpu.busy = bus.processor_clocks() + tail as u64;
+                        self.fpu.target = to;
+                    }
+                }
                 if Self::M040 {
                     if self.fpu.leave_to_software {
                         if in_software(code) {
@@ -474,7 +528,11 @@ impl<const G: u32> Cpu<G> {
             0x23 | 0x63 | 0x67 => c.mul(d, s),
             0x24 | 0x27 => {
                 c.prec = Prec::SingleMantissa;
-                if code == 0x24 { c.div(single(d), single(s)) } else { c.mul(single(d), single(s)) }
+                if code == 0x24 {
+                    c.div(single(d), single(s))
+                } else {
+                    c.mul(single(d), single(s))
+                }
             }
             0x26 => c.scale(d, s),
             0x28 | 0x68 | 0x6c => c.sub(d, s),
@@ -494,7 +552,11 @@ impl<const G: u32> Cpu<G> {
                         Ordering::Greater => false,
                         Ordering::Equal => d.sign(),
                     };
-                    if order == Ordering::Equal { X::zero(neg) } else { X { se: (neg as u16) << 15 | 0x3fff, m: 1 << 63 } }
+                    if order == Ordering::Equal {
+                        X::zero(neg)
+                    } else {
+                        X { se: (neg as u16) << 15 | 0x3fff, m: 1 << 63 }
+                    }
                 };
                 self.fpu.set_cc(r);
                 self.fpu.pending = self.fpu.finish(c.exc);
@@ -575,6 +637,9 @@ impl<const G: u32> Cpu<G> {
             return self.no_coprocessor();
         }
         let v = self.fpu.fp[w as usize >> 7 & 7];
+        if self.fpu.target == w as usize >> 7 & 7 {
+            self.fpu_wait(bus);
+        }
         let mut c = Ctx::from_fpcr(self.fpu.fpcr);
         c.prec = Prec::Ext;
         let mut out = [0u32; 3];
@@ -600,7 +665,14 @@ impl<const G: u32> Cpu<G> {
                 out = c.to_packed(v, ((factor << 25) as i32) >> 25);
             }
         }
-        self.clk(bus, if format == 2 { 30 } else { 60 });
+        self.clk(
+            bus,
+            match format {
+                2 => 40,
+                1 | 5 => 50,
+                _ => 80,
+            },
+        );
         self.clk4(bus, 2);
         if in_register {
             self.store(bus, Ea::D(op as usize & 7), size, out[0])?;
@@ -620,6 +692,7 @@ impl<const G: u32> Cpu<G> {
 
     /// FMOVE and FMOVEM of the control registers.
     fn fpu_control<B: Bus32>(&mut self, bus: &mut B, op: u32, w: u32) -> R<()> {
+        self.fpu_wait(bus);
         self.fpu.null = false;
         let list = w >> 10 & 7;
         let store = w & 0x2000 != 0;
@@ -675,6 +748,7 @@ impl<const G: u32> Cpu<G> {
     }
     /// FMOVEM of the data registers.
     fn fmovem<B: Bus32>(&mut self, bus: &mut B, op: u32, w: u32) -> R<()> {
+        self.fpu_wait(bus);
         self.fpu.null = false;
         let store = w & 0x2000 != 0;
         let list = if w & 0x800 != 0 { self.d[w as usize >> 4 & 7] } else { w } & 0xff;

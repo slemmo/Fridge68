@@ -5,6 +5,10 @@
 //! 3.80 on an SE/30, 4.88 on a IIsi and 22.11 on a Quadra 950. Without the time
 //! that interrupts take, 8 clocks on the 68030 give 3.92 and 5.0, and 3 clocks
 //! on the 68040 give 22.2.
+//!
+//! Motorola's tables give the 68882 56 clocks for FADD and 76 for FMUL between
+//! registers when each needs the result of the one before, and 35 for FADD when
+//! they overlap.
 
 use fridge_cpu::m68030::Cpu;
 use fridge_cpu::{Bus32, BusError};
@@ -96,6 +100,18 @@ fn loops() {
         ("tst.b (a0); bne not taken", &[0x4a10, 0x6602, 0x4e71], false, 15.0, 15.0),
         ("btst #3,d2", &[0x0802, 3], false, 10.0, 4.0),
         ("movem.l (a0),d1-d4", &[0x4cd0, 0x1e], false, 15.0, 9.0),
+        (
+            "fadd.x fp0,fp1, one after the other",
+            &[0xf200, 0x00a2, 0xf200, 0x00a2, 0xf200, 0x00a2, 0xf200, 0x00a2],
+            false,
+            224.0,
+            15.0,
+        ),
+        ("fadd.x fp0 to fp1-4", &[0xf200, 0x00a2, 0xf200, 0x0122, 0xf200, 0x01a2, 0xf200, 0x0222], false, 140.0, 15.0),
+        ("fmul.x fp0,fp1", &[0xf200, 0x00a3], false, 76.0, 8.0),
+        ("fadd.s (a0),fp1", &[0xf210, 0x44a2], false, 56.0, 6.0),
+        ("fadd.x (a0),fp1", &[0xf210, 0x48a2], false, 56.0, 6.0),
+        ("fmove.x fp1,(a1)", &[0xf211, 0x6880], false, 53.0, 12.0),
         ("swap; ext", &[0x4842, 0x48c2], false, 14.0, 5.0),
     ] {
         assert_eq!((round::<30>(code, own), round::<40>(code, own)), (clocks_030, clocks_040), "{name}");

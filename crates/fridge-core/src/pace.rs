@@ -12,11 +12,13 @@ pub struct Pace {
     step: u32,
     part: u32,
     exact_until: u64,
+    /// Processor clocks that took no time.
+    pub saved: u64,
 }
 
 impl Default for Pace {
     fn default() -> Self {
-        Self { step: EXACT, part: 0, exact_until: 0 }
+        Self { step: EXACT, part: 0, exact_until: 0, saved: 0 }
     }
 }
 
@@ -36,6 +38,7 @@ impl Pace {
         }
         let t = self.part as u64 + clocks * self.step as u64;
         self.part = t as u32 & (EXACT - 1);
+        self.saved += clocks - (t >> 16);
         t >> 16
     }
     /// Keep the original speed until then.

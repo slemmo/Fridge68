@@ -22,6 +22,11 @@ const E: u64 = 20;
 const HALF: u64 = CLOCK_HZ / io::HZ;
 /// Three clocks for an asynchronous bus cycle and one wait state.
 const MEMORY: u64 = 4;
+/// The screen's memory is two chips of 64K x 4 bits, so a bus cycle should move
+/// one byte. Worked out from the chips, not measured.
+const fn vram_time(size: u32) -> u64 {
+    MEMORY * size as u64
+}
 /// The GLUE keeps SCC accesses 2.2 microseconds apart.
 const SCC_RECOVERY: u64 = 35;
 /// How long an unanswered access lasts. The real time is not published.
@@ -498,7 +503,8 @@ impl Se30Bus {
             }
             _ => {
                 let Some(place) = self.slot(addr) else { return self.unanswered().map(u32::from) };
-                self.pass(MEMORY);
+                // The video ROM is a single byte-wide chip too.
+                self.pass(vram_time(size));
                 Ok(match place {
                     Ok(i) => get(&self.vram, i, size),
                     Err(i) => get(VIDEO_ROM, i, size),
@@ -517,7 +523,7 @@ impl Se30Bus {
             }
             _ => {
                 let Some(place) = self.slot(addr) else { return self.unanswered().map(|_| ()) };
-                self.pass(MEMORY);
+                self.pass(vram_time(size));
                 if let Ok(i) = place {
                     put(&mut self.vram, i, size, data);
                 }
@@ -579,6 +585,9 @@ impl Bus32 for Se30Bus {
     #[inline]
     fn now(&self) -> u64 {
         self.now
+    }
+    fn processor_clocks(&self) -> u64 {
+        self.now + self.pace.saved
     }
     #[inline]
     fn ipl(&mut self) -> u8 {
