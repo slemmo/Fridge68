@@ -5,12 +5,14 @@
 //! data between chips and memory, and CIVIC makes the picture. Time is in clocks
 //! of the processor.
 //!
-//! Missing so far: the DSP3210 signal processor, Ethernet and video input.
+//! Missing so far: the DSP3210 signal processor and video input.
 
 use crate::civic::Civic;
 use crate::cuda::Cuda;
+use crate::ethernet::Cable;
 use crate::io::{self, Io};
 use crate::iwm::Drive;
+use crate::mace::Mace;
 use crate::machine::{Machine, Picture};
 use crate::manager::Helper;
 use crate::newage::{Memory, NewAge};
@@ -44,6 +46,11 @@ const SCC_RECOVERY: u64 = 88;
 /// SCSI data crosses in pieces, at about 5 MB a second.
 const PIECE: u32 = 16;
 const PIECE_TIME: u64 = 128;
+/// The PSC moves a packet this long after it can: 20 microseconds.
+const PACKET_TIME: u64 = 800;
+/// The Ethernet address in Apple's PROM, each byte backwards. The last two
+/// make all of them together $FF.
+const STATION: [u8; 8] = [0x10, 0, 0xe0, 0x90, 0xe0, 0x40, 0, 0x3f];
 
 const ROM_SIZE: usize = 0x20_0000;
 const VRAM_SIZE: usize = 0x20_0000;
@@ -58,6 +65,8 @@ const EV_TRANSFER: usize = 3;
 const EV_CODEC: usize = 4;
 const EV_SOUND: usize = 5;
 const EV_FLOPPY: usize = 6;
+const EV_CABLE: usize = 7;
+const EV_PACKET: usize = 8;
 
 // Flags of the second VIA, of which the PSC has only three registers.
 const SCSI_DATA: u8 = 1;
@@ -70,7 +79,7 @@ pub struct AvBus {
     pub now: u64,
     pace: Pace,
     next: u64,
-    due: [u64; 7],
+    due: [u64; 9],
 
     ram: Vec<u8>,
     /// Size of each bank and where it begins in `ram`.
@@ -88,6 +97,7 @@ pub struct AvBus {
     civic: Civic,
     scsi96: Scsi96,
     psc: Psc,
+    mace: Mace,
     floppy: NewAge,
     scc_ready: u64,
     sounds: u64,
@@ -124,7 +134,7 @@ impl MacAv {
             now: 0,
             pace: Pace::default(),
             next: 0,
-            due: [u64::MAX; 7],
+            due: [u64::MAX; 9],
             ram: vec![0; ram_size],
             banks,
             map: [NOTHING; 128],
@@ -137,6 +147,7 @@ impl MacAv {
             civic: Civic::new(HZ, MONITOR, VRAM_SIZE),
             scsi96: Scsi96::new(25_000_000),
             psc: Psc::new(HZ),
+            mace: Mace::new(HZ),
             floppy: NewAge::new(),
             scc_ready: 0,
             sounds: 0,
@@ -231,6 +242,9 @@ impl Machine for MacAv {
     fn rtc(&mut self) -> &mut Rtc {
         &mut self.bus.io.rtc
     }
+    fn ethernet(&mut self) -> Option<&mut Cable> {
+        Some(&mut self.bus.mace.cable)
+    }
 
     fn ram(&self) -> &[u8] {
         &self.bus.ram
@@ -282,12 +296,16 @@ impl AvBus {
     fn cpu_time(&self, chips: u64) -> u64 {
         chips.checked_mul(15625).map_or(u64::MAX, |v| v.div_ceil(CHIPS))
     }
+    fn lines(&self) -> psc::Lines {
+        let [a, b] = self.io.scc.irqs();
+        [a, b, self.mace.irq()]
+    }
     /// Decided whenever a chip was touched or an event is over.
     fn interrupt_level(&self) -> u8 {
         if self.interrupt_switch {
             return 7;
         }
-        match self.psc.level(self.io.scc.irqs()) {
+        match self.psc.level(self.lines()) {
             0 if self.via2_flags() & self.via2_enabled != 0 => 2,
             0 => self.io.via1.irq() as u8,
             l => l,
@@ -304,6 +322,12 @@ impl AvBus {
         self.due[EV_TRANSFER] = match self.due[EV_TRANSFER] {
             _ if !self.can_transfer() => u64::MAX,
             u64::MAX => self.now + PIECE_TIME,
+            due => due,
+        };
+        self.due[EV_CABLE] = self.mace.due();
+        self.due[EV_PACKET] = match self.due[EV_PACKET] {
+            _ if !self.can_receive() && !self.can_send() => u64::MAX,
+            u64::MAX => self.now + PACKET_TIME,
             due => due,
         };
         self.next = *self.due.iter().min().unwrap();
@@ -340,6 +364,11 @@ impl AvBus {
                 EV_TRANSFER => {
                     self.due[EV_TRANSFER] = u64::MAX;
                     self.transfer(at);
+                }
+                EV_CABLE => self.mace.event(at),
+                EV_PACKET => {
+                    self.due[EV_PACKET] = u64::MAX;
+                    self.packets(at);
                 }
                 EV_CODEC => {
                     let (rom, ram, map) = (&self.rom, &self.ram, &self.map);
@@ -391,6 +420,37 @@ impl AvBus {
         self.psc.moved(psc::SCSI, n);
         let now = self.chip_time(at);
         self.scsi96.window_done(&mut self.io.scsi, now);
+    }
+
+    // ---- packets to and from Ethernet --------------------------------------------------
+
+    fn can_receive(&self) -> bool {
+        self.mace.has_packet() && self.psc.ready(psc::ETHERNET_IN).is_some()
+    }
+    fn can_send(&self) -> bool {
+        self.mace.can_send() && self.psc.ready(psc::ETHERNET_OUT).is_some()
+    }
+    fn packets(&mut self, at: u64) {
+        if let Some((_, addr, count)) = self.psc.ready(psc::ETHERNET_OUT).filter(|_| self.mace.can_send()) {
+            let byte = |i| place(&self.map, addr.wrapping_add(i)).map_or(0xff, |i| self.ram[i]);
+            // Longer than any packet: the chip would stop by itself.
+            let packet = (0..count.min(1518)).map(byte).collect();
+            self.mace.send(packet, at);
+            self.psc.moved(psc::ETHERNET_OUT, count);
+        }
+        if let Some((_, addr, _)) = self.psc.ready(psc::ETHERNET_IN) {
+            let Some((status, data)) = self.mace.take() else { return };
+            // The status comes on both halves of the bus, and data moves in
+            // pieces of 16 bytes.
+            let head = status.into_iter().flat_map(|b| [b, b]).enumerate();
+            let body = data.into_iter().enumerate().map(|(i, b)| (i + 16, b));
+            for (i, b) in head.chain(body) {
+                if let Some(i) = place(&self.map, addr.wrapping_add(i as u32)) {
+                    self.ram[i] = b;
+                }
+            }
+            self.psc.received();
+        }
     }
 
     // ---- devices ----------------------------------------------------------------------
@@ -455,6 +515,17 @@ impl AvBus {
                 self.scc_ready = self.now + SCC_RECOVERY;
                 self.io.scc(a, self.chip_time(self.now), byte)
             }
+            8 => STATION[(a >> 4) as usize & 7],
+            0x1c => {
+                let reg = (a >> 4) as usize & 31;
+                match byte {
+                    Some(v) => {
+                        self.mace.write(reg, v);
+                        0
+                    }
+                    None => self.mace.read(reg),
+                }
+            }
             0x18 | 0x19 => match byte {
                 Some(v) => {
                     self.scsi96.write((a >> 4) as u8, v, &mut self.io.scsi, now);
@@ -517,7 +588,7 @@ impl AvBus {
                         self.psc.write(a, size, v, self.now);
                         0
                     }
-                    None => self.psc.read(a, size, self.io.scc.irqs()),
+                    None => self.psc.read(a, size, self.lines()),
                 };
                 self.reschedule();
                 return Ok(v);
@@ -742,6 +813,7 @@ impl Bus32 for AvBus {
         self.scsi96.reset();
         self.civic.reset();
         self.psc = Psc::new(HZ);
+        self.mace.reset();
         self.floppy = NewAge::new();
         self.via2_enabled = 0;
         self.muni = [0; 8];

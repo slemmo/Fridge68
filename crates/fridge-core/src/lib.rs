@@ -18,6 +18,7 @@ pub mod iici;
 pub mod io;
 pub mod iwm;
 pub mod keyboard;
+pub mod mace;
 pub mod machine;
 pub mod manager;
 pub mod mfm;

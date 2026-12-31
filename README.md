@@ -34,8 +34,8 @@ Quadra 605, 700, 800 and 840AV with Mac OS 8.1.
   from its CD, and install it on a blank hard disk, and start from that.
   The CD-ROM drive reads data discs only. Timing is an
   estimate. The Ethernet port
-  of the 700 and 800 reaches the internet through the host (`--network` on the command line): choose Ethernet
-  and a DHCP server in the TCP/IP control panel. The signal processor, video input and Ethernet of the
+  of the 700, 800 and 840AV reaches the internet through the host (`--network` on the command line): choose Ethernet
+  and a DHCP server in the TCP/IP control panel. The signal processor and video input of the
   840AV are missing.
 
 - **Speed**: exact, accelerated (only the processor runs faster, as far as the

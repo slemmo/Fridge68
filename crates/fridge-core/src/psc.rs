@@ -4,6 +4,8 @@
 //! In most of its registers the top bit of a write says if the other bits that
 //! are 1 get set or cleared.
 
+/// Sources on level 3.
+const ETHERNET: u8 = 1;
 /// Sources on level 4.
 const SCC_A: u8 = 2;
 const SCC_B: u8 = 4;
@@ -22,9 +24,18 @@ const FLAG: u16 = 0x100;
 const TO_MEMORY: u16 = 0x200;
 const COMPLETE: u16 = 0x400;
 const ARMED: u16 = 0x800;
+const SET_INTERRUPT: u16 = 0x1000;
 
 pub const SCSI: usize = 0;
+pub const ETHERNET_IN: usize = 1;
+pub const ETHERNET_OUT: usize = 2;
 pub const FLOPPY: usize = 3;
+
+/// A received packet has a buffer of this size.
+pub const PACKET_BUFFER: u32 = 2048;
+
+/// Interrupt lines of the SCC's channels A and B, and of the Ethernet chip.
+pub type Lines = [bool; 3];
 
 #[derive(Clone, Copy, Default)]
 struct Set {
@@ -109,13 +120,15 @@ impl Psc {
     // ---- interrupts -------------------------------------------------------------------
 
     fn transfers(&self) -> u8 {
-        let done = |c: &Channel| c.control & INTERRUPT != 0 && c.flagged();
+        let wanted = FLAG | SET_INTERRUPT;
+        let done = |c: &Channel| c.control & INTERRUPT != 0 && c.sets.iter().any(|s| s.status & wanted == wanted);
         self.channels.iter().enumerate().fold(0, |v, (i, c)| v | (done(c) as u8) << (7 - i))
     }
-    /// Requests of a level from 3 to 6. `scc`: channels A and B.
-    fn requests(&self, level: usize, scc: [bool; 2]) -> u8 {
-        let serial = scc[0] as u8 * SCC_A | scc[1] as u8 * SCC_B;
+    /// Requests of a level from 3 to 6.
+    fn requests(&self, level: usize, lines: Lines) -> u8 {
+        let serial = lines[0] as u8 * SCC_A | lines[1] as u8 * SCC_B;
         let r = match level {
+            3 => lines[2] as u8 * ETHERNET,
             4 => serial | (self.transfers() != 0) as u8 * TRANSFER,
             6 => serial,
             _ => 0,
@@ -123,21 +136,21 @@ impl Psc {
         r | (r != 0) as u8 * 0x80
     }
     /// The highest level with a request, or 0.
-    pub fn level(&self, scc: [bool; 2]) -> u8 {
-        (3..7).rev().find(|&l| self.requests(l, scc) & self.enabled[l - 3] & 0x7f != 0).unwrap_or(0) as u8
+    pub fn level(&self, lines: Lines) -> u8 {
+        (3..7).rev().find(|&l| self.requests(l, lines) & self.enabled[l - 3] & 0x7f != 0).unwrap_or(0) as u8
     }
 
     // ---- registers --------------------------------------------------------------------
 
-    pub fn read(&self, a: u32, size: u32, scc: [bool; 2]) -> u32 {
-        (0..size).fold(0, |v, i| v << 8 | self.byte(a + i, scc) as u32)
+    pub fn read(&self, a: u32, size: u32, lines: Lines) -> u32 {
+        (0..size).fold(0, |v, i| v << 8 | self.byte(a + i, lines) as u32)
     }
-    fn byte(&self, a: u32, scc: [bool; 2]) -> u8 {
+    fn byte(&self, a: u32, lines: Lines) -> u8 {
         let a = a as usize & 0xfff | a as usize & 0x1000;
         let of_long = |v: u32| (v >> (8 * (3 - (a & 3)))) as u8;
         let of_word = |v: u16| if a & 3 < 2 { (v >> (8 * (1 - (a & 1)))) as u8 } else { 0 };
         match a {
-            0x130..=0x167 if a & 11 == 0 => self.requests(a >> 4 & 15, scc),
+            0x130..=0x167 if a & 11 == 0 => self.requests(a >> 4 & 15, lines),
             0x134..=0x167 if a & 11 == 0 => 0,
             0x130..=0x167 if a & 15 == 4 => self.enabled[(a >> 4 & 15) - 3],
             0x200..=0x203 => of_word(self.sound.control),
@@ -230,6 +243,20 @@ impl Psc {
         s.count -= bytes;
         if s.count == 0 {
             s.status = s.status & !ARMED | COMPLETE | FLAG;
+            c.active ^= 1;
+        }
+    }
+
+    /// The next buffer for received packets is full. They follow each other in
+    /// memory, and the count is that of the buffers.
+    pub fn received(&mut self) {
+        let c = &mut self.channels[ETHERNET_IN];
+        let s = &mut c.sets[c.active];
+        s.addr = s.addr.wrapping_add(PACKET_BUFFER);
+        s.status |= FLAG;
+        s.count -= 1;
+        if s.count == 0 {
+            s.status = s.status & !ARMED | COMPLETE;
             c.active ^= 1;
         }
     }

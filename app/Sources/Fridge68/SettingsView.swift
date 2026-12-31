@@ -497,7 +497,7 @@ private struct NetworkPage: View {
                 Note("It can also reach other devices on your network, and macOS may ask you to allow that. Nothing outside can connect to the emulated Mac.")
                 Note("Browsers from that time cannot open most of today's websites, because those need newer encryption.")
             } else {
-                Note("Fridge68 emulates the Ethernet port of the Quadra 700 and the Quadra 800. The \(c.mac.name) has no network connection yet.")
+                Note("Fridge68 emulates the Ethernet port of the Quadra 700, 800 and 840AV. The \(c.mac.name) has no network connection yet.")
             }
         }
     }
