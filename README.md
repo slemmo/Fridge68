@@ -4,7 +4,7 @@ A 68k Macintosh emulator written from scratch, aimed at Apple silicon Macs.
 The goal is every generation from the 68000 to the 68040, at the exact original
 speed or as fast as the host allows. This is early work: so far it emulates the
 Mac Plus, SE, SE FDHD, Classic, SE/30, IIsi and IIci, and the
-Quadra 605, 700, 800 and 840AV up to the desktop of the Mac OS 8.1 CD.
+Quadra 605, 700, 800 and 840AV with Mac OS 8.1.
 
 ## State
 
@@ -31,7 +31,7 @@ Quadra 605, 700, 800 and 840AV up to the desktop of the Mac OS 8.1 CD.
 - **Quadra 605, 700, 800 and 840AV**: 68040 with caches, memory management and floating point
   (which the 605 does not have), colour video, SCSI, floppy and sound. The ROMs start and load from floppy and
   hard disk. All four start Mac OS 8.1
-  from its CD, and Apple's Drive Setup formats a blank hard disk. Installing it has not been tested yet.
+  from its CD, and install it on a blank hard disk, and start from that.
   The CD-ROM drive reads data discs only. Timing is an
   estimate. The signal processor, video input and Ethernet of the 840AV are missing.
 

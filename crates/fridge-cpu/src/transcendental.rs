@@ -556,7 +556,8 @@ mod tests {
         f64::from_bits(Ctx::new(Prec::Double, Mode::Nearest).to_f64_bits(v))
     }
     fn close(a: f64, b: f64) -> bool {
-        a == b || (a - b).abs() <= b.abs() * 4e-16
+        // macOS's own tan is almost two units in the last place off at 60.502.
+        a == b || (a - b).abs() <= b.abs() * 4.5e-16
     }
 
     #[test]
