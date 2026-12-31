@@ -4,6 +4,7 @@
 
 use crate::adb::{Adb, Shift};
 use crate::rtc::Rtc;
+use crate::video_in::VideoIn;
 
 /// 7.8336 MHz clocks.
 pub const MS: u64 = 7834;
@@ -56,6 +57,8 @@ pub struct Manager {
     pub powered_off: bool,
     /// The Mac asked to be started again.
     pub restart: bool,
+    /// The chips on its two-wire bus.
+    pub video: Option<Box<VideoIn>>,
 }
 
 impl Manager {
@@ -154,6 +157,10 @@ impl Manager {
             }
             0x16 => answer.push(11),
             0x1b => self.ticking = data.first().copied().unwrap_or(1),
+            0x22 => match self.video.as_mut().and_then(|v| v.message(data)) {
+                Some(read) => answer.extend(read),
+                None => return vec![0, ERROR, 5, kind, command],
+            },
             _ => return vec![0, ERROR, 2, kind, command],
         }
         answer

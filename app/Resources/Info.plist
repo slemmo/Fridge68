@@ -13,6 +13,7 @@
     <key>LSMinimumSystemVersion</key><string>13.0</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
     <key>NSLocalNetworkUsageDescription</key><string>The emulated Mac wants to reach a device on your network.</string>
+    <key>NSCameraUsageDescription</key><string>The camera is connected to the video input of the emulated Mac.</string>
     <key>NSHighResolutionCapable</key><true/>
 </dict>
 </plist>

@@ -36,7 +36,9 @@ Quadra 605, 700, 800 and 840AV with Mac OS 8.1.
   estimate. The Ethernet port
   of the 700, 800 and 840AV reaches the internet through the host (`--network` on the command line): choose Ethernet
   and a DHCP server in the TCP/IP control panel. The 840AV's DSP3210 signal
-  processor runs Apple's own software, which makes its sound in Mac OS. Video and sound input are missing.
+  processor runs Apple's own software, which makes its sound in Mac OS. Its video input takes the host's camera, a movie
+  file or a test picture (`--test-video` on the command line), for Apple Video Player and other programs that use
+  QuickTime. Sound input is missing.
   With the multiple scan monitor (`--monitor`, or Display in the app), Mac OS changes the resolution up to
   1152 x 870.
 

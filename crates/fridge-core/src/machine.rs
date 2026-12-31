@@ -5,6 +5,7 @@ use crate::iwm::Drive;
 use crate::rtc::Rtc;
 use crate::screen::Monitor;
 use crate::scsi::Scsi;
+use crate::video_in::Frame;
 
 /// A finished picture. Pixels are packed from the top bit down.
 pub struct Picture<'a> {
@@ -20,7 +21,7 @@ pub struct Picture<'a> {
     pub palette: &'a [[u8; 3]],
 }
 
-fn rgb555(hi: u8, lo: u8) -> [u8; 3] {
+pub fn rgb555(hi: u8, lo: u8) -> [u8; 3] {
     let v = (hi as u16) << 8 | lo as u16;
     [10, 5, 0].map(|s| {
         let c = (v >> s & 31) as u8;
@@ -136,6 +137,12 @@ pub trait Machine: Send {
     /// Its Ethernet port, if it has one.
     fn ethernet(&mut self) -> Option<&mut Cable> {
         None
+    }
+
+    /// What comes in at the video socket, if this Mac has one: false if not.
+    /// None pulls the plug.
+    fn set_video(&mut self, _: Option<Frame>) -> bool {
+        false
     }
 
     fn drives(&mut self) -> &mut [Drive; 2];

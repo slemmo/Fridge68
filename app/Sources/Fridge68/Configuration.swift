@@ -20,6 +20,24 @@ enum MachineSpeed: Int, Codable {
     case accelerated = 2
 }
 
+/// What is connected to the video input.
+enum VideoSource: String, Codable, CaseIterable, Identifiable {
+    case none
+    case camera
+    case movie
+    case test
+
+    var id: String { rawValue }
+    var name: String {
+        switch self {
+        case .none: "Nothing"
+        case .camera: "Camera"
+        case .movie: "Movie file"
+        case .test: "Test picture"
+        }
+    }
+}
+
 enum Scaling: String, Codable, CaseIterable {
     case whole
     case fit
@@ -44,6 +62,11 @@ struct Configuration: Codable, Equatable {
     var network: Bool?
     /// Missing in files from before there was a choice.
     var monitor: MacMonitor?
+    /// Missing in files from before there was video input.
+    var video: VideoSource?
+    var movie: String?
+    /// The camera's identifier. Nil is the one macOS prefers.
+    var camera: String?
     var speed = MachineSpeed.exact
     var scaling = Scaling.whole
     var volume = 0.7
@@ -66,6 +89,7 @@ struct Configuration: Codable, Equatable {
     var hasCD: Bool { cdDrive ?? mac.quadra }
     /// Unless the user has chosen, a Mac with an Ethernet port is connected.
     var hasNetwork: Bool { mac.ethernet && network ?? true }
+    var videoSource: VideoSource { mac.videoInput ? video ?? .none : .none }
     /// The monitor on the Macs with a choice.
     var connected: MacMonitor {
         if let monitor, mac.monitors.contains(monitor) { return monitor }

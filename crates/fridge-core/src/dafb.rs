@@ -185,7 +185,9 @@ impl Dafb {
         }
         self.line += 1;
         if self.line == self.first + self.height {
-            let palette = self.colors[..1 << self.bits.min(8)].iter().copied();
+            // Thousands of colours have a table of 32 steps, at its beginning.
+            let entry = |i: usize| if self.bits == 16 { i >> 3 } else { i };
+            let palette = (0..1usize << self.bits.min(8)).map(|i| self.colors[entry(i)]);
             self.screen.finish(self.width, self.height, self.bits, self.row, palette);
             if self.running {
                 self.swatch[STATUS] |= BLANKING;

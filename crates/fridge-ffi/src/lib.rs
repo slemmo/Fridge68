@@ -7,6 +7,7 @@
 pub mod session;
 
 use fridge_core::screen::Monitor;
+use fridge_core::video_in::Frame;
 use fridge_core::Model;
 use session::{Command, Config, Session, Speed, Status, MAX_HEIGHT, MAX_WIDTH};
 use std::ffi::{c_char, CStr, OsStr};
@@ -133,6 +134,29 @@ pub unsafe extern "C" fn fridge_insert_cd(s: *mut Session, p: *const c_char) {
 #[no_mangle]
 pub unsafe extern "C" fn fridge_eject_cd(s: *mut Session) {
     (*s).send(Command::EjectCd);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn fridge_video(
+    s: *mut Session,
+    pixels: *const u8,
+    width: u32,
+    height: u32,
+    row_bytes: usize,
+    fill: bool,
+) {
+    if pixels.is_null() || width == 0 || height == 0 {
+        return (*s).send(Command::Video(None));
+    }
+    let (w, h) = (width as usize, height as usize);
+    let bgra = std::slice::from_raw_parts(pixels, row_bytes * (h - 1) + w * 4);
+    if let Some(f) = Frame::from_bgra(bgra, w, h, row_bytes, fill) {
+        (*s).send(Command::Video(Some(f)));
+    }
+}
+#[no_mangle]
+pub unsafe extern "C" fn fridge_test_video(s: *mut Session) {
+    (*s).send(Command::TestVideo);
 }
 
 #[no_mangle]

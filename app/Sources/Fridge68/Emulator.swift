@@ -115,6 +115,8 @@ final class Emulator: ObservableObject {
     var switchedOff: () -> Void = {}
 
     private var timer: Timer?
+    private var videoFeed: VideoFeed?
+    private var videoPort: VideoPort?
 
     init() { identifyROM() }
 
@@ -144,6 +146,7 @@ final class Emulator: ObservableObject {
             if configuration.hasCD, let cd = configuration.cd, !cd.isEmpty { fridge_insert_cd(s.handle, cd) }
             session = s
             running = configuration
+            connectVideo()
             ConfigurationStore.saveLastUsed(configuration)
         } catch {
             self.error = error.localizedDescription
@@ -159,6 +162,7 @@ final class Emulator: ObservableObject {
     func stop() {
         timer?.invalidate()
         timer = nil
+        disconnectVideo() // before the session goes
         session = nil
         running = nil
         paused = false
@@ -228,7 +232,30 @@ final class Emulator: ObservableObject {
         if old.rom != configuration.rom { identifyROM() }
         guard let s = session else { return }
         if old.volume != configuration.volume { s.setVolume(configuration.volume) }
+        if old.videoSource != configuration.videoSource || old.movie != configuration.movie
+            || old.camera != configuration.camera { connectVideo() }
         if old.speed != configuration.speed { fridge_speed(s.handle, UInt32(configuration.speed.rawValue)) }
+    }
+
+    /// Give the running Mac what is chosen for its video input.
+    private func connectVideo() {
+        disconnectVideo()
+        guard let s = session, running?.mac.videoInput == true else { return }
+        let c = configuration
+        if c.videoSource == .test { return fridge_test_video(s.handle) }
+        fridge_video(s.handle, nil, 0, 0, 0, false)
+        let port = VideoPort(s)
+        videoPort = port
+        switch c.videoSource {
+        case .none, .test: break
+        case .camera: videoFeed = CameraFeed(port: port, camera: c.camera) { [weak self] in self?.error = $0 }
+        case .movie:
+            if let movie = c.movie, !movie.isEmpty { videoFeed = MovieFeed(port: port, path: movie) }
+        }
+    }
+    private func disconnectVideo() {
+        videoPort?.close()
+        (videoPort, videoFeed) = (nil, nil)
     }
 
     func reset() { if let s = session { fridge_reset(s.handle) } }

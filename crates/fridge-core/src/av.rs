@@ -9,7 +9,7 @@
 //! runs in short bursts, which the two cannot tell from running at once: they
 //! only talk through memory and interrupts.
 //!
-//! Missing so far: sound input and video input.
+//! Missing so far: sound input.
 
 use crate::card::Card;
 use crate::civic::Civic;
@@ -28,6 +28,7 @@ use crate::screen::Monitor;
 use crate::scsi::Scsi;
 use crate::scsi96::Scsi96;
 use crate::se30::{get, put};
+use crate::video_in::Frame;
 use fridge_cpu::dsp3210::{Dsp3210, DspBus};
 use fridge_cpu::{Bus32, BusError, M68040};
 
@@ -84,6 +85,7 @@ const EV_CABLE: usize = 7;
 const EV_PACKET: usize = 8;
 const EV_DSP: usize = 9;
 const EV_CARD: usize = 10;
+const EV_FIELD: usize = 11;
 
 // Flags of the second VIA, of which the PSC has only three registers.
 const SCSI_DATA: u8 = 1;
@@ -98,7 +100,9 @@ pub struct AvBus {
     next: u64,
     /// Our own graphics card, in place of the built-in video.
     card: Option<Box<Card>>,
-    due: [u64; 11],
+    due: [u64; 12],
+    /// Fields of video from outside since power-on.
+    fields: u64,
 
     ram: Vec<u8>,
     /// Size of each bank and where it begins in `ram`.
@@ -149,13 +153,16 @@ impl MacAv {
         (0..n).for_each(|b| banks[b] = (size, b * size));
         let mut io = Io::new(true);
         io.no_sound_chip();
-        io.helper = Some(Box::new(Cuda::new()));
+        let mut cuda = Cuda::new();
+        cuda.manager().video = Some(Box::default());
+        io.helper = Some(Box::new(cuda));
         let mut bus = AvBus {
             now: 0,
             pace: Pace::default(),
             next: 0,
             card: None,
-            due: [u64::MAX; 11],
+            due: [u64::MAX; 12],
+            fields: 0,
             ram: vec![0; ram_size],
             banks,
             map: [NOTHING; 128],
@@ -276,6 +283,10 @@ impl Machine for MacAv {
     fn rtc(&mut self) -> &mut Rtc {
         &mut self.bus.io.rtc
     }
+    fn set_video(&mut self, frame: Option<Frame>) -> bool {
+        let video = self.bus.io.helper.as_mut().and_then(|h| h.manager().video.as_mut());
+        video.map(|v| v.frame = frame).is_some()
+    }
     fn ethernet(&mut self) -> Option<&mut Cable> {
         Some(&mut self.bus.mace.cable)
     }
@@ -364,6 +375,7 @@ impl AvBus {
             idle => (self.dsp.time().saturating_add(idle).saturating_add(1)).saturating_mul(DSP.1) / DSP.0,
         };
         self.due[EV_CABLE] = self.mace.due();
+        self.due[EV_FIELD] = (self.fields + 1) * HZ * 1001 / 60_000;
         self.due[EV_CARD] = self.card.as_ref().map_or(u64::MAX, |c| c.due);
         self.due[EV_PACKET] = match self.due[EV_PACKET] {
             _ if !self.can_receive() && !self.can_send() => u64::MAX,
@@ -406,6 +418,13 @@ impl AvBus {
                     self.transfer(at);
                 }
                 EV_CABLE => self.mace.event(at),
+                EV_FIELD => {
+                    self.fields += 1;
+                    let video = self.io.helper.as_mut().and_then(|h| h.manager().video.as_mut());
+                    if let Some(v) = video {
+                        self.civic.field_over(v);
+                    }
+                }
                 EV_CARD => self.card.iter_mut().for_each(|c| c.event()),
                 EV_PACKET => {
                     self.due[EV_PACKET] = u64::MAX;

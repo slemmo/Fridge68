@@ -6,6 +6,7 @@ use fridge_core::floppy::Floppy;
 use fridge_core::folder::{self, FolderDisk};
 use fridge_core::machine::Picture;
 use fridge_core::screen::Monitor;
+use fridge_core::video_in::{test_picture, Frame as VideoFrame};
 use fridge_core::{pace, Machine, Model};
 use fridge_net::Router;
 use std::collections::VecDeque;
@@ -87,6 +88,10 @@ pub enum Command {
     /// Waits like a floppy.
     InsertCd(PathBuf),
     EjectCd,
+    /// The next picture for the video input, or None to pull the plug.
+    Video(Option<VideoFrame>),
+    /// A moving test picture for it.
+    TestVideo,
     Quit,
 }
 
@@ -212,6 +217,7 @@ impl Session {
             acceleration: 1.0,
             paused: false,
             quit: false,
+            test_video: None,
         };
         let thread = std::thread::Builder::new()
             .name("fridge68".into())
@@ -309,6 +315,8 @@ struct Worker {
     acceleration: f64,
     paused: bool,
     quit: bool,
+    /// The number of the next test picture.
+    test_video: Option<u64>,
 }
 
 impl Worker {
@@ -406,6 +414,11 @@ impl Worker {
                     self.cd_queue = None;
                     self.remove_cd();
                 }
+                Command::Video(frame) => {
+                    self.test_video = None;
+                    self.mac.set_video(frame);
+                }
+                Command::TestVideo => self.test_video = Some(0),
                 Command::Quit => {
                     self.quit = true;
                     return;
@@ -452,6 +465,10 @@ impl Worker {
         }
         if let (Some(n), Some(c)) = (&mut self.network, self.mac.ethernet()) {
             n.exchange(&mut c.sent, &mut c.arriving);
+        }
+        if let Some(n) = &mut self.test_video {
+            self.mac.set_video(Some(test_picture(*n)));
+            *n += 1;
         }
         self.change_cd();
         for d in 0..2 {

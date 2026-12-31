@@ -85,7 +85,9 @@ impl Helper for Cuda {
         }
     }
     fn reset(&mut self) {
+        let video = self.manager.video.take();
         *self = Self::new();
+        self.manager.video = video;
     }
     fn manager(&mut self) -> &mut Manager {
         &mut self.manager

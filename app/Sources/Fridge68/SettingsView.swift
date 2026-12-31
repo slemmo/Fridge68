@@ -13,6 +13,7 @@ struct SettingsView: View {
         case hardDisks = "Hard drives"
         case cd = "CD-ROM drive"
         case network = "Network"
+        case video = "Video input"
         case display = "Display"
         case sound = "Sound"
         case input = "Keyboard and mouse"
@@ -29,6 +30,7 @@ struct SettingsView: View {
             case .hardDisks: "internaldrive"
             case .cd: "opticaldisc"
             case .network: "network"
+            case .video: "video"
             case .display: "display"
             case .sound: "speaker.wave.2"
             case .input: "keyboard"
@@ -37,7 +39,7 @@ struct SettingsView: View {
     }
     private static let groups: [(String, [Page])] = [
         ("Settings", [.about, .machine, .configurations]),
-        ("Hardware", [.cpu, .memory, .floppies, .hardDisks, .cd, .network]),
+        ("Hardware", [.cpu, .memory, .floppies, .hardDisks, .cd, .network, .video]),
         ("Host", [.display, .sound, .input]),
     ]
 
@@ -93,6 +95,7 @@ struct SettingsView: View {
         case .hardDisks: HardDiskPage(emulator: emulator)
         case .cd: CDPage(emulator: emulator)
         case .network: NetworkPage(c: $emulator.configuration)
+        case .video: VideoPage(c: $emulator.configuration)
         case .display: DisplayPage(c: $emulator.configuration)
         case .sound: SoundPage(c: $emulator.configuration)
         case .input: InputPage(c: $emulator.configuration)
@@ -498,6 +501,36 @@ private struct NetworkPage: View {
                 Note("Browsers from that time cannot open most of today's websites, because those need newer encryption.")
             } else {
                 Note("Fridge68 emulates the Ethernet port of the Quadra 700, 800 and 840AV. The \(c.mac.name) has no network connection yet.")
+            }
+        }
+    }
+}
+
+private struct VideoPage: View {
+    @Binding var c: Configuration
+    var body: some View {
+        Page {
+            if c.mac.videoInput {
+                Picker("Connected to the video input", selection: Binding(
+                    get: { c.videoSource }, set: { c.video = $0 })) {
+                    ForEach(VideoSource.allCases) { Text($0.name).tag($0) }
+                }
+                if c.videoSource == .camera {
+                    let cameras = CameraFeed.cameras
+                    Picker("Camera", selection: $c.camera) {
+                        Text("Automatic").tag(String?.none)
+                        ForEach(cameras) { Text($0.name).tag(String?.some($0.id)) }
+                    }
+                    Note("macOS asks once if Fridge68 may use the camera. It is on only while the Mac runs.")
+                }
+                if c.videoSource == .movie {
+                    FileRow(title: "Movie", path: c.movie ?? "", choose: { c.movie = $0.path }, clear: { c.movie = nil })
+                    Note("Any movie that QuickTime Player opens. It starts again at its end, and has no sound yet.")
+                }
+                Note("Watch it with Apple Video Player, which Mac OS 8.1 installs in the Applications folder. It can also save pictures and record movies.")
+                Note("The Mac has to be set to 256 colours or grays, or to thousands. In millions its video memory has no room for a second picture.")
+            } else {
+                Note("Only the Quadra 840AV has a video input. The \(c.mac.name) has none.")
             }
         }
     }

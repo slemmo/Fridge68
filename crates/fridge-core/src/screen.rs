@@ -99,9 +99,31 @@ impl Screen {
         if width == 0 {
             p.pixels.fill(0);
             p.palette.extend([[0; 3]; 2]);
-        } else if depth <= 8 {
+        } else {
             p.palette.extend(palette);
         }
+        std::mem::swap(&mut self.building, &mut self.shown);
+        self.frames += 1;
+    }
+    /// The same for a picture of `row` bytes per line that something is laid
+    /// over: `mix` makes one line of it into red, green and blue, with an
+    /// unused byte before them.
+    pub fn finish_mixed(
+        &mut self,
+        width: usize,
+        height: usize,
+        row: usize,
+        mut mix: impl FnMut(usize, &[u8], &mut [u8]),
+    ) {
+        let p = &mut self.building;
+        let mut line = vec![0; width * 4];
+        // From the bottom, as lines only get longer.
+        for y in (0..height).rev() {
+            mix(y, &p.pixels[y * row..][..row], &mut line);
+            p.pixels[y * width * 4..][..width * 4].copy_from_slice(&line);
+        }
+        (p.width, p.height, p.depth, p.row) = (width, height, 32, width * 4);
+        p.palette.clear();
         std::mem::swap(&mut self.building, &mut self.shown);
         self.frames += 1;
     }

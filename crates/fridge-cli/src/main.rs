@@ -7,6 +7,7 @@ use fridge_core::floppy::Floppy;
 use fridge_core::folder::{self, FolderDisk};
 use fridge_core::machine::{Machine, Picture};
 use fridge_core::screen::Monitor;
+use fridge_core::video_in::test_picture;
 use fridge_core::Model;
 use std::path::{Path, PathBuf};
 
@@ -26,6 +27,7 @@ IIci or Quadra 605, 700, 800 or 840AV.
   --cd FILE           disc in a CD-ROM drive, with SCSI ID 3
   --monitor N         0 multiple scan, 1 13-inch, 2 12-inch, 3 16-inch, 4 19-inch,
                       5 21-inch, 6 portrait
+  --test-video        a moving test picture at the video socket (Quadra 840AV)
   --card              our own graphics card in a slot, with up to 2560 x 1440, in
                       place of the built-in video (IIci, IIsi, Quadras)
   --network           connect the Ethernet port, through the host's sockets
@@ -63,7 +65,7 @@ fn main() {
     let mut args = std::env::args().skip(1);
     let (mut rom, mut ram, mut seconds) = (None, 4.0f64, 30.0f64);
     let (mut floppies, mut disks, mut cds, mut actions) = (vec![], vec![], vec![], vec![]);
-    let (mut interactive, mut network, mut card) = (false, false, false);
+    let (mut interactive, mut network, mut card, mut test_video) = (false, false, false, false);
     let mut monitor = Monitor::default();
     let (mut write, mut state, mut trace, mut wav) = (false, false, 0usize, None);
     let mut peeks = vec![];
@@ -96,6 +98,7 @@ fn main() {
             "--state" => state = true,
             "--network" => network = true,
             "--card" => card = true,
+            "--test-video" => test_video = true,
             "--monitor" => {
                 let v = val().parse::<usize>().ok();
                 monitor = *v.and_then(|v| Monitor::ALL.get(v)).unwrap_or_else(|| fail("monitors are 0 to 6"));
@@ -118,6 +121,10 @@ fn main() {
     let mut mac = model.build(rom, ram).unwrap_or_else(|e| fail(e));
     let mac = &mut *mac;
     mac.set_monitor(monitor);
+    if test_video && !mac.set_video(Some(test_picture(0))) {
+        fail("this Mac has no video input");
+    }
+    TEST_VIDEO.set(test_video);
     if card && !mac.install_card() {
         fail("this Mac has no slot for the graphics card");
     }
@@ -261,9 +268,13 @@ fn save_floppy(f: &str, mut d: Floppy) {
 
 thread_local! {
     static NETWORK: std::cell::RefCell<Option<fridge_net::Router>> = const { std::cell::RefCell::new(None) };
+    static TEST_VIDEO: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 fn run_frame(mac: &mut dyn Machine) {
     mac.run_frame();
+    if TEST_VIDEO.get() && mac.frames() % 2 == 0 {
+        mac.set_video(Some(test_picture(mac.frames() / 2)));
+    }
     NETWORK.with_borrow_mut(|n| {
         if let (Some(n), Some(c)) = (n, mac.ethernet()) {
             n.exchange(&mut c.sent, &mut c.arriving);
