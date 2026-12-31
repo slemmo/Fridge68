@@ -5,8 +5,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define FRIDGE_MAX_WIDTH 1280
-#define FRIDGE_MAX_HEIGHT 1024
+#define FRIDGE_MAX_WIDTH 2560
+#define FRIDGE_MAX_HEIGHT 1440
 #define FRIDGE_AUDIO_RATE (7833600.0 / 352.0)
 
 typedef struct FridgeSession FridgeSession;
@@ -34,6 +34,9 @@ typedef enum {
     FridgeMonitorRGB19 = 4,       // 1024 x 768
     FridgeMonitorRGB21 = 5,       // 1152 x 870
     FridgeMonitorPortrait = 6,    // 640 x 870, grays
+    // Fridge68's own graphics card in a slot, in place of the built-in video.
+    // Up to 2560 x 1440 in all depths. Also for the IIci and IIsi.
+    FridgeMonitorCard = 7,
 } FridgeMonitor;
 
 typedef struct {

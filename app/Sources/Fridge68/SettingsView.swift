@@ -221,7 +221,7 @@ private struct MachinePage: View {
                     ForEach(MacModel.allCases) { Text($0.name).tag($0) }
                 }
                 LabeledContent("Processor", value: emulator.configuration.mac.processor)
-                LabeledContent("Screen", value: emulator.configuration.mac.display)
+                LabeledContent("Screen", value: emulator.configuration.display)
                 Note(
                     "Choosing a model picks its ROM too, if it is in the same folder as a ROM you used before.")
             }
@@ -512,15 +512,18 @@ private struct DisplayPage: View {
                 Text("Fill the window").tag(Scaling.fit)
             }
             .pickerStyle(.radioGroup)
-            if c.mac.quadra {
+            if c.mac.colour {
                 Picker("Monitor", selection: Binding(get: { c.connected }, set: { c.monitor = $0 })) {
-                    ForEach(MacMonitor.allCases) { Text($0.name).tag($0) }
+                    ForEach(c.mac.monitors) { Text($0.name).tag($0) }
                 }
-                if c.connected == .multipleScan {
+                if c.connected == .card {
+                    Note("This card never existed. It has 15 sizes from 640 × 480 to 2560 × 1440, up to millions of colours, and memory as fast as the Mac's own. It takes the place of the built-in video.")
+                }
+                if c.connected == .multipleScan || c.connected == .card {
                     Note("Choose the resolution in the Mac's own Control Panel, under Monitors & Sound or Monitors. It changes at once, without a restart.")
                 }
             } else {
-                LabeledContent("Screen", value: c.mac.display)
+                LabeledContent("Screen", value: c.display)
             }
             Note("Whole pixels keeps every Mac pixel the same size.")
             if c.mac.colour { Note("Choose the number of colours in the Mac's own Control Panel, under Monitors.") }

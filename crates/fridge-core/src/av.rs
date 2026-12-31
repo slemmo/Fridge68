@@ -11,6 +11,7 @@
 //!
 //! Missing so far: sound input and video input.
 
+use crate::card::Card;
 use crate::civic::Civic;
 use crate::cuda::Cuda;
 use crate::ethernet::Cable;
@@ -70,6 +71,8 @@ const VRAM_SIZE: usize = 0x20_0000;
 const UNIT: usize = 1 << 20;
 const NOTHING: u32 = u32::MAX;
 
+const CARD_SLOT: u32 = 14;
+
 const EV_VIDEO: usize = 0;
 const EV_IO: usize = 1;
 const EV_SCSI: usize = 2;
@@ -80,6 +83,7 @@ const EV_FLOPPY: usize = 6;
 const EV_CABLE: usize = 7;
 const EV_PACKET: usize = 8;
 const EV_DSP: usize = 9;
+const EV_CARD: usize = 10;
 
 // Flags of the second VIA, of which the PSC has only three registers.
 const SCSI_DATA: u8 = 1;
@@ -92,7 +96,9 @@ pub struct AvBus {
     pub now: u64,
     pace: Pace,
     next: u64,
-    due: [u64; 10],
+    /// Our own graphics card, in place of the built-in video.
+    card: Option<Box<Card>>,
+    due: [u64; 11],
 
     ram: Vec<u8>,
     /// Size of each bank and where it begins in `ram`.
@@ -148,7 +154,8 @@ impl MacAv {
             now: 0,
             pace: Pace::default(),
             next: 0,
-            due: [u64::MAX; 10],
+            card: None,
+            due: [u64::MAX; 11],
             ram: vec![0; ram_size],
             banks,
             map: [NOTHING; 128],
@@ -187,10 +194,10 @@ impl Machine for MacAv {
         self.bus.now
     }
     fn frames(&self) -> u64 {
-        self.bus.civic.screen.frames
+        self.bus.card.as_ref().map_or(self.bus.civic.screen.frames, |c| c.frames)
     }
     fn frame_clocks(&self) -> u64 {
-        self.bus.civic.frame_clocks()
+        self.bus.card.as_ref().map_or_else(|| self.bus.civic.frame_clocks(), |c| c.frame_clocks())
     }
     fn instructions(&self) -> u64 {
         self.cpu.instructions
@@ -205,8 +212,8 @@ impl Machine for MacAv {
         }
     }
     fn run_frame(&mut self) {
-        let f = self.bus.civic.screen.frames;
-        while self.bus.civic.screen.frames == f {
+        let f = self.frames();
+        while self.frames() == f {
             self.step();
         }
     }
@@ -226,10 +233,19 @@ impl Machine for MacAv {
     }
 
     fn picture(&self) -> Picture<'_> {
-        self.bus.civic.picture()
+        self.bus.card.as_ref().map_or_else(|| self.bus.civic.picture(), |c| c.picture())
     }
     fn set_monitor(&mut self, m: Monitor) {
         self.bus.civic.monitor = m;
+    }
+    fn picture_changed(&mut self) -> bool {
+        self.bus.card.as_mut().is_none_or(|c| c.changed())
+    }
+    fn install_card(&mut self) -> bool {
+        self.set_monitor(Monitor::None);
+        self.bus.card = Some(Box::new(Card::new(CARD_SLOT, HZ)));
+        self.bus.reschedule();
+        true
     }
     fn audio(&mut self) -> &mut Vec<i16> {
         &mut self.bus.io.audio
@@ -297,7 +313,7 @@ impl Machine for MacAv {
             c.d,
             c.a,
             self.bus.scsi96,
-            self.bus.civic.describe(),
+            self.bus.card.as_ref().map_or_else(|| self.bus.civic.describe(), |c| c.describe()),
             self.bus.dsp.describe(),
         )
     }
@@ -348,6 +364,7 @@ impl AvBus {
             idle => (self.dsp.time().saturating_add(idle).saturating_add(1)).saturating_mul(DSP.1) / DSP.0,
         };
         self.due[EV_CABLE] = self.mace.due();
+        self.due[EV_CARD] = self.card.as_ref().map_or(u64::MAX, |c| c.due);
         self.due[EV_PACKET] = match self.due[EV_PACKET] {
             _ if !self.can_receive() && !self.can_send() => u64::MAX,
             u64::MAX => self.now + PACKET_TIME,
@@ -389,6 +406,7 @@ impl AvBus {
                     self.transfer(at);
                 }
                 EV_CABLE => self.mace.event(at),
+                EV_CARD => self.card.iter_mut().for_each(|c| c.event()),
                 EV_PACKET => {
                     self.due[EV_PACKET] = u64::MAX;
                     self.packets(at);
@@ -522,7 +540,7 @@ impl AvBus {
     }
     /// Interrupt lines of the slots, active low; the picture is bit 6.
     fn slots(&self) -> u8 {
-        !((self.civic.irq() as u8) << 6)
+        !((self.civic.irq() as u8) << 6 | self.card.as_ref().map_or(0, |c| c.slot_bit()))
     }
     fn via2_flags(&self) -> u8 {
         self.scsi96.request(&self.io.scsi) as u8 * SCSI_DATA
@@ -701,6 +719,19 @@ impl AvBus {
     }
     #[inline(never)]
     fn slow(&mut self, addr: u32, size: u32, write: Option<u32>) -> Result<u32, BusError> {
+        if let Some(card) = self.card.as_deref_mut().filter(|c| c.here(addr)) {
+            let v = match write {
+                Some(v) => {
+                    if card.write(addr, size, v) {
+                        self.reschedule();
+                    }
+                    0
+                }
+                None => card.read(addr, size),
+            };
+            self.cpu(if write.is_some() { RAM_WRITE } else { RAM_READ });
+            return Ok(v);
+        }
         match addr >> 20 {
             0..=0x3ff => {
                 self.pass(RAM_READ);
@@ -899,6 +930,7 @@ impl Bus32 for AvBus {
         self.via2_enabled = 0;
         self.muni = [0; 8];
         self.reset_memory();
+        self.card.iter_mut().for_each(|c| c.reset());
         self.overlay = true;
         self.restart = false;
         self.reschedule();

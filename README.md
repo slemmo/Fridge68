@@ -40,6 +40,12 @@ Quadra 605, 700, 800 and 840AV with Mac OS 8.1.
   With the multiple scan monitor (`--monitor`, or Display in the app), Mac OS changes the resolution up to
   1152 x 870.
 
+- **Graphics card**: our own, not a copy of a real one, for the IIci, IIsi and
+  Quadras (`--card`, or Display in the app). It takes the place of the built-in
+  video and has 15 sizes from 640 x 480 to 2560 x 1440, up to millions of
+  colours. Mac OS 8.1 changes the size while it runs; System 6 at the next start
+  (Monitors, Options). Its ROM and driver are in `tools/videocard`.
+
 - **Speed**: exact, accelerated (only the processor runs faster, as far as the
   host allows, while sound, video and the clock stay right) or unlimited.
 

@@ -7,6 +7,7 @@
 //! same, Cuda has the keyboard and clock, and its 68LC040 has no floating point.
 //! The 53C96 has its own window for data in all.
 
+use crate::card::Card;
 use crate::cuda::Cuda;
 use crate::dafb::{Clock, Dafb};
 use crate::easc::Easc;
@@ -44,11 +45,15 @@ const ROM_SIZE: usize = 0x10_0000;
 const UNIT: usize = 4 << 20;
 const NOTHING: u32 = u32::MAX;
 
+/// The last slot, which all of them have.
+const CARD_SLOT: u32 = 14;
+
 const EV_VIDEO: usize = 0;
 const EV_IO: usize = 1;
 const EV_SCSI: usize = 2;
 const EV_VIA2: usize = 3;
 const EV_SONIC: usize = 4;
+const EV_CARD: usize = 5;
 
 /// What differs between the boards.
 struct Board {
@@ -158,7 +163,9 @@ pub struct QuadraBus {
     pub now: u64,
     pace: Pace,
     next: u64,
-    due: [u64; 5],
+    /// Our own graphics card, in place of the built-in video.
+    card: Option<Box<Card>>,
+    due: [u64; 6],
 
     ram: Vec<u8>,
     /// Size of each bank and where it begins in `ram`.
@@ -275,7 +282,8 @@ impl MacQuadra {
             now: 0,
             pace: Pace::default(),
             next: 0,
-            due: [u64::MAX; 5],
+            card: None,
+            due: [u64::MAX; 6],
             ram: vec![0; ram_size],
             banks,
             map: [NOTHING; 256],
@@ -315,10 +323,10 @@ impl Machine for MacQuadra {
         self.bus.now
     }
     fn frames(&self) -> u64 {
-        self.bus.dafb.screen.frames
+        self.bus.card.as_ref().map_or(self.bus.dafb.screen.frames, |c| c.frames)
     }
     fn frame_clocks(&self) -> u64 {
-        self.bus.dafb.frame_clocks()
+        self.bus.card.as_ref().map_or_else(|| self.bus.dafb.frame_clocks(), |c| c.frame_clocks())
     }
     fn instructions(&self) -> u64 {
         self.cpu.instructions
@@ -333,8 +341,8 @@ impl Machine for MacQuadra {
         }
     }
     fn run_frame(&mut self) {
-        let f = self.bus.dafb.screen.frames;
-        while self.bus.dafb.screen.frames == f {
+        let f = self.frames();
+        while self.frames() == f {
             self.step();
         }
     }
@@ -354,10 +362,19 @@ impl Machine for MacQuadra {
     }
 
     fn picture(&self) -> Picture<'_> {
-        self.bus.dafb.picture()
+        self.bus.card.as_ref().map_or_else(|| self.bus.dafb.picture(), |c| c.picture())
     }
     fn set_monitor(&mut self, m: Monitor) {
         self.bus.dafb.monitor = m;
+    }
+    fn picture_changed(&mut self) -> bool {
+        self.bus.card.as_mut().is_none_or(|c| c.changed())
+    }
+    fn install_card(&mut self) -> bool {
+        self.set_monitor(Monitor::None);
+        self.bus.card = Some(Box::new(Card::new(CARD_SLOT, self.bus.board.hz)));
+        self.bus.reschedule();
+        true
     }
     fn audio(&mut self) -> &mut Vec<i16> {
         &mut self.bus.io.audio
@@ -426,7 +443,7 @@ impl Machine for MacQuadra {
             c.a,
             &self.bus.memc[..16],
             self.bus.scsi96,
-            self.bus.dafb.describe(),
+            self.bus.card.as_ref().map_or_else(|| self.bus.dafb.describe(), |c| c.describe()),
         )
     }
 }
@@ -465,6 +482,7 @@ impl QuadraBus {
         self.due[EV_SCSI] = self.cpu_time(self.scsi96.due);
         self.due[EV_VIA2] = self.cpu_time(self.via2.next_tick().saturating_mul(io::E));
         self.due[EV_SONIC] = self.sonic.due();
+        self.due[EV_CARD] = self.card.as_ref().map_or(u64::MAX, |c| c.due);
         self.next = *self.due.iter().min().unwrap();
     }
     #[inline(always)]
@@ -497,6 +515,7 @@ impl QuadraBus {
                 }
                 EV_SCSI => self.scsi96.event(),
                 EV_VIA2 => self.via2.advance(self.chip_time(at) / io::E),
+                EV_CARD => self.card.iter_mut().for_each(|c| c.event()),
                 _ => self.sonic.event(self.now, &mut Direct { ram: &mut self.ram, map: &self.map }),
             }
             self.lines_changed();
@@ -517,7 +536,8 @@ impl QuadraBus {
     }
     /// Interrupt lines of the slots, active low: Ethernet, A to E, video.
     fn slots(&self) -> u8 {
-        0x7f & !(self.sonic.irq() as u8 | (self.dafb.irq() as u8) << 6)
+        let card = self.card.as_ref().map_or(0, |c| c.slot_bit());
+        0x7f & !(self.sonic.irq() as u8 | (self.dafb.irq() as u8) << 6 | card)
     }
 
     // ---- devices ----------------------------------------------------------------------
@@ -776,6 +796,19 @@ impl QuadraBus {
     }
     #[inline(never)]
     fn slow(&mut self, addr: u32, size: u32, write: Option<u32>) -> Result<u32, BusError> {
+        if let Some(card) = self.card.as_deref_mut().filter(|c| c.here(addr)) {
+            let v = match write {
+                Some(v) => {
+                    if card.write(addr, size, v) {
+                        self.lines_changed();
+                    }
+                    0
+                }
+                None => card.read(addr, size),
+            };
+            self.cpu(if write.is_some() { RAM_WRITE } else { RAM_READ });
+            return Ok(v);
+        }
         match addr >> 24 {
             0..=0x3f => {
                 self.pass(RAM_READ);
@@ -890,6 +923,7 @@ impl Bus32 for QuadraBus {
         let cable = std::mem::take(&mut self.sonic.cable);
         self.sonic = Sonic::new(self.board.hz);
         self.sonic.cable = cable;
+        self.card.iter_mut().for_each(|c| c.reset());
         self.overlay = true;
         self.restart = false;
         self.lines_changed();

@@ -15,7 +15,8 @@ pub struct Picture<'a> {
     pub depth: usize,
     pub row_bytes: usize,
     pub pixels: &'a [u8],
-    /// Red, green and blue of each pixel value.
+    /// Red, green and blue of each pixel value. With 16 or 32 bits it can be
+    /// empty, or say how bright each of the 256 values of a colour is.
     pub palette: &'a [[u8; 3]],
 }
 
@@ -30,6 +31,15 @@ fn rgb555(hi: u8, lo: u8) -> [u8; 3] {
 pub const BLACK_ON_WHITE: [[u8; 3]; 2] = [[255; 3], [0; 3]];
 
 impl Picture<'_> {
+    /// A pixel of 16 or 32 bits.
+    #[inline(always)]
+    fn direct(&self, v: &[u8]) -> [u8; 3] {
+        let c = if self.depth == 16 { rgb555(v[0], v[1]) } else { [v[1], v[2], v[3]] };
+        if self.palette.len() < 256 {
+            return c;
+        }
+        [0, 1, 2].map(|i| self.palette[c[i] as usize][i])
+    }
     /// One line as red, green, blue and 255.
     pub fn rgba_line(&self, y: usize, out: &mut [[u8; 4]]) {
         let row = &self.pixels[y * self.row_bytes..];
@@ -38,7 +48,7 @@ impl Picture<'_> {
         match self.depth {
             16 | 32 => {
                 for (p, v) in out.iter_mut().zip(row.chunks_exact(self.depth / 8)) {
-                    *p = rgba(if self.depth == 16 { rgb555(v[0], v[1]) } else { [v[1], v[2], v[3]] });
+                    *p = rgba(self.direct(v));
                 }
             }
             d => {
@@ -53,8 +63,7 @@ impl Picture<'_> {
     pub fn rgb(&self, x: usize, y: usize) -> [u8; 3] {
         let i = y * self.row_bytes + x * self.depth / 8;
         if self.depth > 8 {
-            let v = &self.pixels[i..];
-            return if self.depth == 16 { rgb555(v[0], v[1]) } else { [v[1], v[2], v[3]] };
+            return self.direct(&self.pixels[i..]);
         }
         let b = self.pixels[i];
         let v = b << (x * self.depth & 7) >> (8 - self.depth);
@@ -100,6 +109,10 @@ pub trait Machine: Send {
     }
 
     fn picture(&self) -> Picture<'_>;
+    /// Whether the picture may be another one than at the last call.
+    fn picture_changed(&mut self) -> bool {
+        true
+    }
     /// Signed samples at 22,255 Hz since last taken.
     fn audio(&mut self) -> &mut Vec<i16>;
 
@@ -115,6 +128,11 @@ pub trait Machine: Send {
 
     /// Plug in another monitor. Only while it is off, and only some Macs.
     fn set_monitor(&mut self, _: Monitor) {}
+    /// Put our own graphics card in a slot, in place of the built-in video.
+    /// Only before it starts. False if this Mac has no slot for it.
+    fn install_card(&mut self) -> bool {
+        false
+    }
     /// Its Ethernet port, if it has one.
     fn ethernet(&mut self) -> Option<&mut Cable> {
         None

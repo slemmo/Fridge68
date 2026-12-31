@@ -3,6 +3,7 @@
 //! Time is in clocks of the 25 or 20 MHz processor. The MDU chip runs the memory,
 //! the RBV chip makes the picture out of main memory and stands in for VIA2.
 
+use crate::card::Card;
 use crate::egret::Egret;
 use crate::io::{self, Io};
 use crate::iwm::Drive;
@@ -32,6 +33,8 @@ struct Board {
     /// How much memory is in bank A, for a total in megabytes.
     bank_a: fn(usize) -> Option<usize>,
     refusal: &'static str,
+    /// Where our graphics card goes. The IIsi has one slot, on an adapter.
+    card_slot: u32,
 }
 static IICI: Board = Board {
     hz: 25_000_000,
@@ -43,6 +46,7 @@ static IICI: Board = Board {
     // Apple advises the smaller modules there.
     bank_a: |mb| [1, 4, 16, 64].into_iter().find(|&a| mb == a || (mb > a && matches!(mb - a, 1 | 4 | 16 | 64))),
     refusal: "a Macintosh IIci takes 1, 2, 4, 5, 8, 16, 17, 20, 32, 64, 65, 68, 80 or 128 MB of memory",
+    card_slot: 14,
 };
 static IISI: Board = Board {
     hz: 20_000_000,
@@ -54,6 +58,7 @@ static IISI: Board = Board {
     // Soldered in.
     bank_a: |mb| matches!(mb, 1 | 2 | 3 | 5 | 9 | 17 | 65).then_some(1),
     refusal: "a Macintosh IIsi takes 1, 2, 3, 5, 9, 17 or 65 MB of memory",
+    card_slot: 9,
 };
 const LINES: u64 = 525;
 pub const WIDTH: usize = 640;
@@ -76,12 +81,12 @@ const VIDEO_FETCH: u64 = 17;
 
 const EV_LINE: usize = 0;
 const EV_IO: usize = 1;
+const EV_CARD: usize = 2;
 
 const SLOT_IRQ: u8 = 2;
 const SLOT0: u8 = 0x40;
 
 /// The register half of the RBV.
-#[derive(Default)]
 struct Rbv {
     control: u8,
     expansion: u8,
@@ -94,11 +99,29 @@ struct Rbv {
     flags: u8,
     /// Vertical blanking of the built-in video, reported as slot 0.
     blanking: bool,
+    /// Interrupt lines of the slots 9 to E.
+    slots: u8,
+    /// What the monitor puts on the three sense lines.
+    sense: u8,
 }
 
 impl Rbv {
+    fn new(sense: u8) -> Self {
+        Self {
+            control: 0,
+            expansion: 0,
+            monitor: 0,
+            test: 0,
+            slot_enable: 0,
+            enable: 0,
+            flags: 0,
+            blanking: false,
+            slots: 0,
+            sense,
+        }
+    }
     fn flags(&self, scsi: u8) -> u8 {
-        let slot = self.blanking && self.slot_enable & SLOT0 != 0;
+        let slot = (self.blanking as u8 * SLOT0 | self.slots) & self.slot_enable != 0;
         self.flags | scsi | slot as u8 * SLOT_IRQ
     }
     fn irq(&self, scsi: u8) -> bool {
@@ -109,9 +132,9 @@ impl Rbv {
         match a {
             0x00 => self.control | 0x70, // no NuBus error; internal speaker
             0x01 => self.expansion,
-            0x02 | 0x1e02 => 0x7f & !(std::mem::take(&mut self.blanking) as u8 * SLOT0),
+            0x02 | 0x1e02 => 0x7f & !(std::mem::take(&mut self.blanking) as u8 * SLOT0 | self.slots),
             0x03 | 0x1a03 => self.flags(scsi) | (self.irq(scsi) as u8) << 7,
-            0x10 => self.monitor & !0x38 | SENSE << 3,
+            0x10 => self.monitor & !0x38 | self.sense << 3,
             0x11 => self.test,
             0x12 => self.slot_enable,
             0x13 | 0x1c13 => self.enable | 0x80,
@@ -185,7 +208,9 @@ pub struct IiciBus {
     pub now: u64,
     pace: Pace,
     next: u64,
-    due: [u64; 2],
+    /// Our own graphics card, in place of the built-in video.
+    card: Option<Box<Card>>,
+    due: [u64; 3],
 
     /// Bank A, then bank B.
     ram: Vec<u8>,
@@ -232,7 +257,8 @@ impl MacIici {
             now: 0,
             pace: Pace::default(),
             next: 0,
-            due: [board.frame / LINES, u64::MAX],
+            card: None,
+            due: [board.frame / LINES, u64::MAX, u64::MAX],
             ram: vec![0; ram_size],
             bank_a: a << 20,
             rom,
@@ -248,7 +274,7 @@ impl MacIici {
             frames: 0,
             scc_ready: 0,
             io,
-            rbv: Rbv::default(),
+            rbv: Rbv::new(SENSE),
             vdac: Vdac { colors: [[0; 3]; 256], index: 0, part: 0, next: [0; 3], mask: 0xff },
             interrupt_switch: false,
             level: 0,
@@ -271,10 +297,10 @@ impl Machine for MacIici {
         self.bus.now
     }
     fn frames(&self) -> u64 {
-        self.bus.frames
+        self.bus.card.as_ref().map_or(self.bus.frames, |c| c.frames)
     }
     fn frame_clocks(&self) -> u64 {
-        self.bus.board.frame
+        self.bus.card.as_ref().map_or(self.bus.board.frame, |c| c.frame_clocks())
     }
     fn instructions(&self) -> u64 {
         self.cpu.instructions
@@ -289,8 +315,8 @@ impl Machine for MacIici {
         }
     }
     fn run_frame(&mut self) {
-        let f = self.bus.frames;
-        while self.bus.frames == f {
+        let f = self.frames();
+        while self.frames() == f {
             self.step();
         }
     }
@@ -310,6 +336,9 @@ impl Machine for MacIici {
     }
 
     fn picture(&self) -> Picture<'_> {
+        if let Some(card) = &self.bus.card {
+            return card.picture();
+        }
         Picture {
             width: WIDTH,
             height: HEIGHT,
@@ -318,6 +347,15 @@ impl Machine for MacIici {
             pixels: &self.bus.screen,
             palette: &self.bus.palette,
         }
+    }
+    fn picture_changed(&mut self) -> bool {
+        self.bus.card.as_mut().is_none_or(|c| c.changed())
+    }
+    fn install_card(&mut self) -> bool {
+        self.bus.rbv.sense = 7; // no monitor
+        self.bus.card = Some(Box::new(Card::new(self.bus.board.card_slot, self.bus.board.hz)));
+        self.bus.reschedule();
+        true
     }
     fn audio(&mut self) -> &mut Vec<i16> {
         &mut self.bus.io.audio
@@ -421,9 +459,13 @@ impl IiciBus {
         }
     }
     fn reschedule(&mut self) {
+        if let Some(card) = &self.card {
+            self.rbv.slots = card.slot_bit();
+            self.due[EV_CARD] = card.due;
+        }
         self.level = self.interrupt_level();
         self.due[EV_IO] = self.cpu_time(self.io.next());
-        self.next = self.due[EV_LINE].min(self.due[EV_IO]);
+        self.next = self.due[EV_LINE].min(self.due[EV_IO]).min(self.due[EV_CARD]);
     }
     #[inline(always)]
     fn pass(&mut self, clocks: u64) {
@@ -446,7 +488,10 @@ impl IiciBus {
     #[inline(never)]
     fn events(&mut self) {
         while self.now >= self.next {
-            if self.due[EV_LINE] <= self.due[EV_IO] {
+            if self.due[EV_CARD] <= self.now {
+                self.card.iter_mut().for_each(|c| c.event());
+                self.reschedule();
+            } else if self.due[EV_LINE] <= self.due[EV_IO] {
                 self.end_of_line();
                 self.reschedule();
             } else {
@@ -595,6 +640,11 @@ impl IiciBus {
     }
     #[inline(never)]
     fn slow_read(&mut self, addr: u32, size: u32) -> Result<u32, BusError> {
+        if let Some(card) = self.card.as_deref().filter(|c| c.here(addr)) {
+            let v = card.read(addr, size);
+            self.cpu(RAM_READ);
+            return Ok(v);
+        }
         match addr >> 24 {
             0..=0x3f => {
                 self.pass(RAM_READ);
@@ -612,6 +662,13 @@ impl IiciBus {
     }
     #[inline(never)]
     fn slow_write(&mut self, addr: u32, size: u32, data: u32) -> Result<(), BusError> {
+        if let Some(card) = self.card.as_deref_mut().filter(|c| c.here(addr)) {
+            if card.write(addr, size, data) {
+                self.reschedule();
+            }
+            self.cpu(RAM_WRITE);
+            return Ok(());
+        }
         match addr >> 24 {
             0..=0x3f => self.pass(RAM_WRITE),
             0x40..=0x4f => {
@@ -701,7 +758,8 @@ impl Bus32 for IiciBus {
     }
     fn reset_devices(&mut self) {
         self.io.reset(self.chip_time(self.now));
-        self.rbv = Rbv::default();
+        self.rbv = Rbv::new(self.rbv.sense);
+        self.card.iter_mut().for_each(|c| c.reset());
         self.overlay = true;
         self.restart = false;
         self.video_changed();

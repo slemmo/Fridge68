@@ -65,6 +65,7 @@ pub unsafe extern "C" fn fridge_start(c: *const FridgeConfig, error: *mut c_char
         cd: usize::try_from(c.cd_id).ok(),
         network: c.network,
         monitor: Monitor::ALL.get(c.monitor as usize).copied().unwrap_or_default(),
+        card: c.monitor == 7,
     };
     match Session::start(config) {
         Ok(s) => Box::into_raw(Box::new(s)),

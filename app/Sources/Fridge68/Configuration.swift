@@ -67,7 +67,14 @@ struct Configuration: Codable, Equatable {
     /// Unless the user has chosen, a Mac with an Ethernet port is connected.
     var hasNetwork: Bool { mac.ethernet && network ?? true }
     /// The monitor on the Macs with a choice.
-    var connected: MacMonitor { mac.quadra ? monitor ?? .multipleScan : .rgb13 }
+    var connected: MacMonitor {
+        if let monitor, mac.monitors.contains(monitor) { return monitor }
+        return mac.monitors.first ?? .rgb13
+    }
+    /// In words.
+    var display: String {
+        mac.colour ? connected.name : "Built-in black and white, 512 × 342"
+    }
     /// Apple's CD-ROM drives use 3. Another one if a hard disk has it.
     var cdSCSIID: Int? {
         guard hasCD else { return nil }

@@ -27,7 +27,7 @@ const MOST_ACCELERATION: f64 = 256.0;
 /// change its settings ejects the disc it is starting from, and needs it again.
 const CD_WAITS: u64 = 10;
 /// The largest picture of any Mac here.
-pub use fridge_core::screen::{MAX_HEIGHT, MAX_WIDTH};
+pub use fridge_core::card::{MAX_HEIGHT, MAX_WIDTH};
 
 /// Moves a file or folder to the Trash.
 pub type TrashFn = extern "C" fn(*const c_char) -> bool;
@@ -45,6 +45,8 @@ pub struct Config {
     /// Connect the Ethernet port, if there is one.
     pub network: bool,
     pub monitor: Monitor,
+    /// Our own graphics card, in place of the built-in video.
+    pub card: bool,
     /// Where parameter RAM is kept between runs.
     pub pram: Option<PathBuf>,
     /// Seconds since 1904 in local time.
@@ -160,6 +162,9 @@ impl Session {
         let (model, _) = Model::of_rom(&rom)?;
         let mut mac = model.build(rom, config.ram_kb * 1024)?;
         mac.set_monitor(config.monitor);
+        if config.card {
+            mac.install_card();
+        }
         for (id, path, read_only) in &config.hard_disks {
             if *id > 6 {
                 return Err(format!("SCSI ID {id} is not 0 to 6"));
@@ -548,9 +553,9 @@ impl Worker {
         }
     }
 
-    fn publish(&self) {
+    fn publish(&mut self) {
         let mut f = lock(&self.shared.frame);
-        if f.number != self.mac.frames() {
+        if f.number != self.mac.frames() && self.mac.picture_changed() {
             let p = self.mac.picture();
             f.number = self.mac.frames();
             (f.width, f.height, f.depth, f.row_bytes) = (p.width, p.height, p.depth, p.row_bytes);

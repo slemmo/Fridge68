@@ -3,6 +3,7 @@
 pub mod adb;
 pub mod asc;
 pub mod av;
+pub mod card;
 pub mod cdrom;
 pub mod civic;
 pub mod cuda;

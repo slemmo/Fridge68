@@ -17,8 +17,11 @@ pub enum Monitor {
     Rgb19 = 4,
     Rgb21 = 5,
     Portrait = 6,
+    /// Nothing is connected.
+    None = 7,
 }
 impl Monitor {
+    /// What can be connected.
     pub const ALL: [Self; 7] =
         [Self::MultipleScan, Self::Rgb13, Self::Rgb12, Self::Rgb16, Self::Rgb19, Self::Rgb21, Self::Portrait];
 
@@ -35,6 +38,7 @@ impl Monitor {
             Self::Rgb19 => (7, [0b11, 0b10, 0b10]),
             Self::Rgb21 => (0, [0, 0, 0]),
             Self::Portrait => (1, [0b01, 0b01, 0b00]),
+            Self::None => (7, [0b11, 0b11, 0b11]),
         };
         let spread = [codes[0], (codes[1] & 2) << 1 | codes[1] & 1, codes[2] << 1];
         (0..3).filter(|i| pulled & 4 >> i != 0).fold(rest & !pulled, |v, i| v & spread[i])

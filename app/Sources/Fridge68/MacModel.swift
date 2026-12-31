@@ -52,10 +52,10 @@ enum MacModel: UInt32, Codable, CaseIterable, Identifiable {
     }
     /// Has an Ethernet port that we emulate.
     var ethernet: Bool { quadra && self != .quadra605 }
-    var display: String {
-        colour
-            ? "13-inch colour monitor, 640 by 480 pixels, up to 256 colours"
-            : "Built-in black and white screen, 512 by 342 pixels"
+    /// The built-in video of the IIci and IIsi has one size only, but they have
+    /// a slot for our graphics card.
+    var monitors: [MacMonitor] {
+        quadra ? MacMonitor.allCases : colour ? [.rgb13, .card] : []
     }
     /// Takes 1.44 MB floppies.
     var superDrive: Bool { self != .plus && self != .se }
@@ -86,7 +86,7 @@ enum MacModel: UInt32, Codable, CaseIterable, Identifiable {
     }
 }
 
-/// The monitors that can be connected to a Quadra. Same numbers as in fridge.h.
+/// What can show the Mac's picture. Same numbers as in fridge.h.
 enum MacMonitor: UInt32, Codable, CaseIterable, Identifiable {
     case multipleScan = 0
     case rgb12 = 2
@@ -95,6 +95,8 @@ enum MacMonitor: UInt32, Codable, CaseIterable, Identifiable {
     case rgb19 = 4
     case rgb21 = 5
     case portrait = 6
+    /// Not a monitor of Apple's, but our own graphics card.
+    case card = 7
 
     var id: UInt32 { rawValue }
     var name: String {
@@ -106,6 +108,7 @@ enum MacMonitor: UInt32, Codable, CaseIterable, Identifiable {
         case .rgb19: "19-inch colour, 1024 × 768"
         case .rgb21: "21-inch colour, 1152 × 870"
         case .portrait: "Portrait, 640 × 870, grays"
+        case .card: "Fridge68 graphics card, up to 2560 × 1440"
         }
     }
 }
