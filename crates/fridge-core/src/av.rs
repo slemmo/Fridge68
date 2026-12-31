@@ -311,7 +311,7 @@ impl Machine for MacAv {
     fn pc(&self) -> u32 {
         self.cpu.pc
     }
-    fn opcode(&self) -> Option<u16> {
+    fn opcode(&mut self) -> Option<u16> {
         let a = self.cpu.pc;
         let v = match a >> 28 {
             4 => &self.bus.rom[a as usize & (ROM_SIZE - 1)..],

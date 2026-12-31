@@ -245,7 +245,7 @@ impl Machine for MacPlus {
     fn pc(&self) -> u32 {
         self.cpu.instruction_address()
     }
-    fn opcode(&self) -> Option<u16> {
+    fn opcode(&mut self) -> Option<u16> {
         Some(self.cpu.ir)
     }
     fn describe(&self) -> String {

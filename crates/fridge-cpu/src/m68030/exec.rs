@@ -1,6 +1,6 @@
 //! Integer instructions of the 68030.
 
-use super::{mask, msb, Abort, Bus32, Cpu, Ea, Flags, Why, R};
+use super::{mask, msb, Abort, Bus32, Cpu, Ea, Fault, Flags, Why, R};
 
 /// Sets of addressing modes: bits 0..6 for modes 0..6, then 7.0 to 7.4.
 pub(super) const ALL: u32 = 0xfff;
@@ -602,7 +602,26 @@ impl<const G: u32> Cpu<G> {
             let v = if w & 0x8000 != 0 { self.a[r] } else { self.d[r] };
             return self.wr(bus, a, self.dfc, sz, v);
         }
-        let v = self.rd(bus, a, self.sfc, sz)?;
+        let v = if !Self::M040 && self.sfc == 7 && a >> 13 == 0x11 {
+            // The registers of coprocessor 1. The IIsi's ROM looks for its FPU so.
+            if !self.fpu.present {
+                let bad = Fault {
+                    addr: a,
+                    fc: 7,
+                    size: sz as u8,
+                    write: false,
+                    locked: false,
+                    fetch: false,
+                    atc: false,
+                    data: 0,
+                };
+                return self.fault(bad);
+            }
+            // The answer of an idle one.
+            0x0802
+        } else {
+            self.rd(bus, a, self.sfc, sz)?
+        };
         if w & 0x8000 != 0 {
             self.a[r] = sext(v, sz);
         } else {

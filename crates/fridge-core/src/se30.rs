@@ -225,7 +225,7 @@ impl Machine for MacSe30 {
         self.cpu.pc
     }
     /// Assumes the two memory maps that the Mac OS sets up.
-    fn opcode(&self) -> Option<u16> {
+    fn opcode(&mut self) -> Option<u16> {
         let a = self.cpu.pc as usize;
         let a = if a < 0x4000_0000 { a & 0xff_ffff } else { a };
         let (m, i) = if a >= 0x80_0000 { (&self.bus.rom, a & 0x3_ffff) } else { (&self.bus.ram, a) };

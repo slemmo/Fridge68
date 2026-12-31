@@ -33,6 +33,8 @@ IIci or Quadra 605, 700, 800 or 840AV.
   --test-video        a moving test picture at the video socket (Quadra 840AV)
   --card              our own graphics card in a slot, with up to 2560 x 1440, in
                       place of the built-in video (IIci, IIsi, Quadras)
+  --no-fpu            without the floating-point unit, as an IIsi was sold
+  --fpu               with one, as in a Quadra 605 with a full 68040
   --network           connect the Ethernet port, through the host's sockets
   --write             let the Mac change the disk image files and folders. What
                       it deletes from a folder is gone for good
@@ -73,6 +75,7 @@ fn main() {
     let (mut floppies, mut disks, mut cds, mut actions) = (vec![], vec![], vec![], vec![]);
     let (mut interactive, mut network, mut card, mut test_video, mut test_sound) = (false, false, false, false, false);
     let mut monitor = Monitor::default();
+    let mut fpu = None;
     let (mut write, mut state, mut trace, mut wav) = (false, false, 0usize, None);
     let mut peeks = vec![];
     let mut accelerate = 1.0f64;
@@ -103,6 +106,8 @@ fn main() {
             }
             "--state" => state = true,
             "--network" => network = true,
+            "--no-fpu" => fpu = Some(false),
+            "--fpu" => fpu = Some(true),
             "--card" => card = true,
             "--test-video" => test_video = true,
             "--test-sound" => test_sound = true,
@@ -128,6 +133,9 @@ fn main() {
     let mut mac = model.build(rom, ram).unwrap_or_else(|e| fail(e));
     let mac = &mut *mac;
     mac.set_monitor(monitor);
+    if fpu.is_some_and(|f| !mac.set_fpu(f)) {
+        fail("this Mac's floating-point unit can't be changed");
+    }
     if test_video && !mac.set_video(Some(test_picture(0))) {
         fail("this Mac has no video input");
     }

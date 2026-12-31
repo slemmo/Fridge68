@@ -131,9 +131,17 @@ fn state<const G: u32>(c: &Cpu<G>, bus: &Ram) -> BTreeMap<String, u128> {
     let mut put = |k: &str, v: u128| m.insert(k.to_string(), v);
     put("pc", c.pc as u128);
     let sr = c.sr() as u128;
-    for (k, sh, n) in
-        [("t", 14, 3), ("s", 13, 1), ("m", 12, 1), ("i", 8, 7), ("x", 4, 1), ("n", 3, 1), ("z", 2, 1), ("v", 1, 1), ("c", 0, 1)]
-    {
+    for (k, sh, n) in [
+        ("t", 14, 3),
+        ("s", 13, 1),
+        ("m", 12, 1),
+        ("i", 8, 7),
+        ("x", 4, 1),
+        ("n", 3, 1),
+        ("z", 2, 1),
+        ("v", 1, 1),
+        ("c", 0, 1),
+    ] {
         put(&format!("sr.{k}"), sr >> sh & n);
     }
     for i in 0..8 {
@@ -190,9 +198,9 @@ fn m68040_vectors() {
     vectors::<40>("68040");
 }
 fn vectors<const G: u32>(chip: &str) {
-    let root = std::env::var("FRIDGE_M68K_TEST").map(PathBuf::from).unwrap_or_else(|_| {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../vectors/m68k-test")
-    });
+    let root = std::env::var("FRIDGE_M68K_TEST")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../vectors/m68k-test"));
     let Ok(dir) = std::fs::read_dir(root.join("vectors/smoke").join(chip)) else {
         eprintln!("no vectors in {root:?}, skipping");
         return;
@@ -319,12 +327,12 @@ fn m68lc040_leaves_floating_point_to_software() {
     ram[0x2c..0x30].copy_from_slice(&0x2000u32.to_be_bytes());
     // (code, length, operand)
     for (code, length, operand) in [
-        (&[0xf280u16, 0][..], 4, 0),             // fnop
-        (&[0xf200, 0x0400], 4, 0),               // fmove.x fp1,fp0
-        (&[0xf228, 0x5400, 0x10], 6, 0x5010),    // fmove.d 16(a0),fp0
-        (&[0xf218, 0x4800], 4, 0x5000),          // fmove.x (a0)+,fp0
-        (&[0xf23c, 0x4400, 1, 2], 8, 0x1004),    // fmove.s #,fp0
-        (&[0xf2c0, 0, 0x20], 6, 0),              // fbf.l
+        (&[0xf280u16, 0][..], 4, 0),          // fnop
+        (&[0xf200, 0x0400], 4, 0),            // fmove.x fp1,fp0
+        (&[0xf228, 0x5400, 0x10], 6, 0x5010), // fmove.d 16(a0),fp0
+        (&[0xf218, 0x4800], 4, 0x5000),       // fmove.x (a0)+,fp0
+        (&[0xf23c, 0x4400, 1, 2], 8, 0x1004), // fmove.s #,fp0
+        (&[0xf2c0, 0, 0x20], 6, 0),           // fbf.l
     ] {
         for (i, w) in code.iter().enumerate() {
             ram[0x1000 + 2 * i..][..2].copy_from_slice(&w.to_be_bytes());
@@ -341,6 +349,29 @@ fn m68lc040_leaves_floating_point_to_software() {
         assert_eq!((long(0xeff8), long(0xeffc)), (operand, 0x1000), "{code:x?}");
     }
 }
+/// The IIsi's ROM reads a register of the 68882 with MOVES. Without one that is a
+/// bus error.
+#[test]
+fn m68882_can_be_missed() {
+    for present in [true, false] {
+        let mut bus = Ram(vec![0; 0x10000], 0, 0);
+        bus.write(0, 4, 0, 0x8000).unwrap();
+        bus.write(4, 4, 0, 0x1000).unwrap();
+        bus.write(8, 4, 0, 0x2000).unwrap();
+        // moveq #7,d1; movec d1,sfc; moves.w $22000,d1
+        for (i, w) in [0x7207, 0x4e7b, 0x1000, 0x0e79, 0x1000, 0x0002, 0x2000].into_iter().enumerate() {
+            bus.write(0x1000 + 2 * i as u32, 2, 0, w).unwrap();
+        }
+        let mut c = Cpu::<30>::new();
+        c.fpu.present = present;
+        c.reset(&mut bus);
+        for _ in 0..3 {
+            c.step(&mut bus);
+        }
+        assert_eq!(c.pc, if present { 0x100e } else { 0x2000 });
+    }
+}
+
 #[test]
 fn restarts_after_page_faults() {
     let mut ram = vec![0u8; 0x10000];
@@ -348,7 +379,7 @@ fn restarts_after_page_faults() {
     long(0, 0xf000); // stack
     long(4, 0x1000);
     long(8, 0x1800); // bus error
-    // TC: enable, 4 KB pages, skip 8 bits, then 12 and 0: one table is enough.
+                     // TC: enable, 4 KB pages, skip 8 bits, then 12 and 0: one table is enough.
     long(0x900, 0x80c8_c000);
     long(0x908, 0x7fff_0002); // CRP
     long(0x90c, 0x3000);

@@ -305,6 +305,14 @@ impl Machine for MacIici {
     fn instructions(&self) -> u64 {
         self.cpu.instructions
     }
+    /// An option on the IIsi. The IIci always had one, and its ROM relies on it.
+    fn set_fpu(&mut self, present: bool) -> bool {
+        let can = present || self.bus.board.hz == IISI.hz;
+        if can {
+            self.cpu.fpu.present = present;
+        }
+        can
+    }
     fn set_pace(&mut self, step: u32) {
         self.bus.pace.set(step);
     }
@@ -406,18 +414,18 @@ impl Machine for MacIici {
     fn pc(&self) -> u32 {
         self.cpu.pc
     }
-    /// Assumes the memory maps that the ROM sets up: bank B first, then what
-    /// the screen leaves of bank A.
-    fn opcode(&self) -> Option<u16> {
-        let a = self.cpu.pc as usize;
-        let a = if a < 0x4000_0000 { a & 0xff_ffff } else { a };
-        let (m, i) = if a >= 0x80_0000 {
-            (&self.bus.rom, a & 0x7_ffff)
+    fn opcode(&mut self) -> Option<u16> {
+        // The look at the tables takes no time.
+        let (now, saved) = (self.bus.now, self.bus.pace.saved);
+        let p = self.cpu.peek_translation(&mut self.bus, self.cpu.pc);
+        (self.bus.now, self.bus.pace.saved) = (now, saved);
+        let p = p?;
+        let v = if p >> 28 == 4 {
+            &self.bus.rom[p as usize & 0x7_ffff..]
         } else {
-            let b = self.bus.ram.len() - self.bus.bank_a;
-            (&self.bus.ram, if a < b { self.bus.bank_a + a } else { a - b + 0x5_0000 })
+            &self.bus.ram[self.bus.ram_index(p)?..]
         };
-        Some(u16::from_be_bytes([*m.get(i)?, *m.get(i + 1)?]))
+        Some(u16::from_be_bytes([*v.first()?, *v.get(1)?]))
     }
     fn describe(&self) -> String {
         let c = &self.cpu;

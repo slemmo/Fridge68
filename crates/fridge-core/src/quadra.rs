@@ -331,6 +331,14 @@ impl Machine for MacQuadra {
     fn instructions(&self) -> u64 {
         self.cpu.instructions
     }
+    /// The 605 has a socket that takes a full 68040.
+    fn set_fpu(&mut self, present: bool) -> bool {
+        let can = present || self.bus.board.memory == Memory::MemcJr;
+        if can {
+            self.cpu.fpu.present = present;
+        }
+        can
+    }
     fn set_pace(&mut self, step: u32) {
         self.bus.pace.set(step);
     }
@@ -427,7 +435,7 @@ impl Machine for MacQuadra {
     fn pc(&self) -> u32 {
         self.cpu.pc
     }
-    fn opcode(&self) -> Option<u16> {
+    fn opcode(&mut self) -> Option<u16> {
         let a = self.cpu.pc;
         let v = match a >> 28 {
             4 => &self.bus.rom[a as usize & (ROM_SIZE - 1)..],

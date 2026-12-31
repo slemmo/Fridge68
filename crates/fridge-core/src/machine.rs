@@ -84,6 +84,11 @@ pub trait Machine: Send {
     fn instructions(&self) -> u64;
     /// Accelerate the processor: see `pace`.
     fn set_pace(&mut self, step: u32);
+    /// With or without a floating-point unit, before the start. False if this
+    /// Mac was never sold like that.
+    fn set_fpu(&mut self, _present: bool) -> bool {
+        false
+    }
     /// Run one processor instruction.
     fn step(&mut self);
     /// Run until the next vertical blanking.
@@ -300,6 +305,6 @@ pub trait Machine: Send {
     fn pc(&self) -> u32;
     /// The instruction word at the program counter, if it can be read without
     /// side effects.
-    fn opcode(&self) -> Option<u16>;
+    fn opcode(&mut self) -> Option<u16>;
     fn describe(&self) -> String;
 }
