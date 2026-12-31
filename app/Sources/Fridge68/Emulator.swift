@@ -48,7 +48,8 @@ final class Session {
                             trash: moveToTrash,
                             cd_id: Int32(c.cdSCSIID ?? -1),
                             network: c.hasNetwork,
-                            monitor: FridgeMonitor(rawValue: c.connected.rawValue))
+                            monitor: FridgeMonitor(rawValue: c.connected.rawValue),
+                            fpu: c.hasFPU ? 1 : -1)
                         return fridge_start(&config, error, size)
                     }
                 }

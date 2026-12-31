@@ -61,6 +61,9 @@ typedef struct {
     // this app. Does nothing for a Mac that has no such port.
     bool network;
     FridgeMonitor monitor;        // for the Macs with a choice, the Quadras
+    // The floating-point unit of the IIsi (a 68882) and the Quadra 605 (a full
+    // 68040): 1 with, -1 without, 0 as the engine has it. Others ignore it.
+    int32_t fpu;
 } FridgeConfig;
 
 typedef struct {

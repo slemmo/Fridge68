@@ -35,13 +35,20 @@ enum MacModel: UInt32, Codable, CaseIterable, Identifiable {
         switch self {
         case .plus, .se, .seFDHD, .classic: "68000 at 7.83 MHz"
         case .se30: "68030 at 15.67 MHz, with 68882"
-        case .iisi: "68030 at 20 MHz, with 68882"
+        case .iisi: processor(fpu: true)
         case .iici: "68030 at 25 MHz, with 68882"
-        case .quadra605: "68LC040 at 25 MHz, without floating point"
+        case .quadra605: processor(fpu: false)
         case .quadra700: "68040 at 25 MHz"
         case .quadra800: "68040 at 33 MHz"
         case .quadra840av: "68040 at 40 MHz"
         }
+    }
+    /// The IIsi's 68882 came on an adapter, and the Quadra 605 takes a full 68040.
+    var optionalFPU: Bool { self == .iisi || self == .quadra605 }
+    /// The processor of the Macs with that choice.
+    func processor(fpu: Bool) -> String {
+        if self == .iisi { return "68030 at 20 MHz, " + (fpu ? "with 68882" : "without 68882") }
+        return fpu ? "68040 at 25 MHz" : "68LC040 at 25 MHz, without floating point"
     }
     var colour: Bool { self == .iisi || self == .iici || quadra }
     var quadra: Bool {

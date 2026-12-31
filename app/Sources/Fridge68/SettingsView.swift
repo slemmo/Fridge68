@@ -223,7 +223,7 @@ private struct MachinePage: View {
                     get: { emulator.configuration.mac }, set: { emulator.choose($0) })) {
                     ForEach(MacModel.allCases) { Text($0.name).tag($0) }
                 }
-                LabeledContent("Processor", value: emulator.configuration.mac.processor)
+                LabeledContent("Processor", value: emulator.configuration.processor)
                 LabeledContent("Screen", value: emulator.configuration.display)
                 Note(
                     "Choosing a model picks its ROM too, if it is in the same folder as a ROM you used before.")
@@ -288,7 +288,14 @@ private struct SpeedPage: View {
     @Binding var c: Configuration
     var body: some View {
         Page {
-            LabeledContent("Processor", value: c.mac.processor)
+            LabeledContent("Processor", value: c.processor)
+            if c.mac.optionalFPU {
+                Toggle("Floating-point unit", isOn: Binding(get: { c.hasFPU }, set: { c.fpu = $0 }))
+                Note(
+                    c.mac == .iisi
+                        ? "Apple sold the IIsi without one. A 68882 came on an adapter card."
+                        : "Apple sold the Quadra 605 without one. A full 68040 fits in its socket.")
+            }
             Picker("Speed", selection: $c.speed) {
                 Text("Exact speed of the original Mac").tag(MachineSpeed.exact)
                 Text("Accelerated processor").tag(MachineSpeed.accelerated)

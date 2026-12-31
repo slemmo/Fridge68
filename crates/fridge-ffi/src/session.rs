@@ -48,6 +48,8 @@ pub struct Config {
     pub monitor: Monitor,
     /// Our own graphics card, in place of the built-in video.
     pub card: bool,
+    /// With or without a floating-point unit, on the Macs with a choice.
+    pub fpu: Option<bool>,
     /// Where parameter RAM is kept between runs.
     pub pram: Option<PathBuf>,
     /// Seconds since 1904 in local time.
@@ -175,6 +177,9 @@ impl Session {
         let (model, _) = Model::of_rom(&rom)?;
         let mut mac = model.build(rom, config.ram_kb * 1024)?;
         mac.set_monitor(config.monitor);
+        if let Some(fpu) = config.fpu {
+            mac.set_fpu(fpu);
+        }
         if config.card {
             mac.install_card();
         }

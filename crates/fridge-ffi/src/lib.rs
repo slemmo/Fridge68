@@ -33,6 +33,7 @@ pub struct FridgeConfig {
     cd_id: i32,
     network: bool,
     monitor: u32,
+    fpu: i32,
 }
 
 unsafe fn path(p: *const c_char) -> PathBuf {
@@ -67,6 +68,7 @@ pub unsafe extern "C" fn fridge_start(c: *const FridgeConfig, error: *mut c_char
         network: c.network,
         monitor: Monitor::ALL.get(c.monitor as usize).copied().unwrap_or_default(),
         card: c.monitor == 7,
+        fpu: (c.fpu != 0).then_some(c.fpu > 0),
     };
     match Session::start(config) {
         Ok(s) => Box::into_raw(Box::new(s)),

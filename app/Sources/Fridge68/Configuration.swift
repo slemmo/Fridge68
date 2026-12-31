@@ -62,6 +62,8 @@ struct Configuration: Codable, Equatable {
     var network: Bool?
     /// Missing in files from before there was a choice.
     var monitor: MacMonitor?
+    /// A floating-point unit. Missing in files from before there was a choice.
+    var fpu: Bool?
     /// Missing in files from before there was video input.
     var video: VideoSource?
     /// Connect this computer's microphone to the sound input.
@@ -101,6 +103,9 @@ struct Configuration: Codable, Equatable {
     var hasNetwork: Bool { mac.ethernet && network ?? true }
     var usesMicrophone: Bool { mac.soundInput && microphone ?? false }
     var videoSource: VideoSource { mac.videoInput ? video ?? .none : .none }
+    /// Only for the Macs with a choice.
+    var hasFPU: Bool { mac.optionalFPU ? fpu ?? (mac == .iisi) : true }
+    var processor: String { mac.optionalFPU ? mac.processor(fpu: hasFPU) : mac.processor }
     /// The monitor on the Macs with a choice.
     var connected: MacMonitor {
         if let monitor, mac.monitors.contains(monitor) { return monitor }

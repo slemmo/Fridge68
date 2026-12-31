@@ -27,7 +27,8 @@ Quadra 605, 700, 800 and 840AV with Mac OS 8.1.
   SuperDrive (1.44 MB), stereo sound chip, and colour video on the last two. They run
   System 6.0.8 from floppy and hard disk. 68030 timing follows Motorola's
   published figures and is close, not exact.
-
+  The 68882 of the IIsi can be left out, as Apple sold it, and the Quadra 605 can have a full 68040
+  (`--no-fpu`, `--fpu`, or CPU and speed in the app).
 - **Quadra 605, 700, 800 and 840AV**: 68040 with caches, memory management and floating point
   (which the 605 does not have), colour video, SCSI, floppy and sound. The ROMs start and load from floppy and
   hard disk. All four start Mac OS 8.1

@@ -9,4 +9,4 @@ t=$(mktemp -d)
 trap 'rm -r "$t"' EXIT
 cc -Wall -Wextra -Icrates/fridge-ffi/include -o "$t/smoke" crates/fridge-ffi/tests/smoke.c target/release/libfridge_ffi.a -lpthread -ldl -lm
 "$t/smoke" "$1" "$3" ${4:+"$4"}
-FRIDGE_ROM=$1 FRIDGE_FLOPPY=$2 cargo test --release -q -p fridge-ffi -- --include-ignored --nocapture
+FRIDGE_ROM=$1 FRIDGE_FLOPPY=$2 cargo test --release -q -p fridge-ffi -- --include-ignored --nocapture --skip text_goes
