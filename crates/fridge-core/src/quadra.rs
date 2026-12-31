@@ -20,6 +20,7 @@ use crate::rtc::Rtc;
 use crate::scsi::Scsi;
 use crate::scsi96::Scsi96;
 use crate::se30::{get, put};
+use crate::sonic::{self, Sonic};
 use crate::via::{self, Effect, Via};
 use fridge_cpu::{Bus32, BusError, M68040};
 
@@ -48,6 +49,7 @@ const EV_VIDEO: usize = 0;
 const EV_IO: usize = 1;
 const EV_SCSI: usize = 2;
 const EV_VIA2: usize = 3;
+const EV_SONIC: usize = 4;
 
 /// What differs between the boards.
 struct Board {
@@ -128,48 +130,28 @@ impl Mcu {
     }
 }
 
-/// Ethernet controller without a network behind it.
-struct Sonic {
-    regs: [u16; 64],
+/// Main memory as other masters of the bus than the processor see it.
+struct Direct<'a> {
+    ram: &'a mut [u8],
+    map: &'a [u32; 256],
 }
-impl Sonic {
-    const COMMAND: usize = 0;
-    const TRANSMIT: usize = 3;
-    const MASK: usize = 4;
-    const STATUS: usize = 5;
-    const SETUP_DONE: u16 = 0x1000;
-    const INTERRUPT_TEST: u16 = 0x8000;
-
-    fn new() -> Self {
-        let mut regs = [0; 64];
-        (regs[Self::COMMAND], regs[Self::TRANSMIT]) = (0x94, 0x0101);
-        regs[0x28] = 4; // chip revision
-        Self { regs }
+impl sonic::Memory for Direct<'_> {
+    fn get(&mut self, addr: u32) -> u8 {
+        ram_index(self.map, addr).map_or(0xff, |i| self.ram[i])
     }
-    fn irq(&self) -> bool {
-        self.regs[Self::STATUS] & self.regs[Self::MASK] != 0
-    }
-    fn write(&mut self, r: usize, v: u16) {
-        match r {
-            Self::COMMAND if v & 0x80 != 0 => self.regs[r] |= 0x80,
-            Self::COMMAND => {
-                // Loading the address filter works; so does "read resources".
-                if v & 0x200 != 0 {
-                    self.regs[Self::STATUS] |= Self::SETUP_DONE;
-                }
-                self.regs[r] = v & 0x3c;
-            }
-            Self::STATUS => self.regs[r] &= !v,
-            Self::TRANSMIT => {
-                if v & !self.regs[r] & Self::INTERRUPT_TEST != 0 {
-                    self.regs[Self::STATUS] |= 0x800;
-                }
-                self.regs[r] = v & 0xf000 | self.regs[r] & 0xfff;
-            }
-            0x28 => {}
-            _ => self.regs[r] = v,
+    fn put(&mut self, addr: u32, v: u8) {
+        if let Some(i) = ram_index(self.map, addr) {
+            self.ram[i] = v;
         }
     }
+}
+#[inline(always)]
+fn ram_index(map: &[u32; 256], addr: u32) -> Option<usize> {
+    if addr >> 30 != 0 {
+        return None;
+    }
+    let base = map[(addr >> 22) as usize];
+    (base != NOTHING).then_some(base as usize + (addr as usize & (UNIT - 1)))
 }
 
 pub struct QuadraBus {
@@ -177,7 +159,7 @@ pub struct QuadraBus {
     pub now: u64,
     pace: Pace,
     next: u64,
-    due: [u64; 4],
+    due: [u64; 5],
 
     ram: Vec<u8>,
     /// Size of each bank and where it begins in `ram`.
@@ -294,7 +276,7 @@ impl MacQuadra {
             now: 0,
             pace: Pace::default(),
             next: 0,
-            due: [u64::MAX; 4],
+            due: [u64::MAX; 5],
             ram: vec![0; ram_size],
             banks,
             map: [NOTHING; 256],
@@ -308,7 +290,7 @@ impl MacQuadra {
             dafb: Dafb::new(board.hz, MONITOR, clock),
             scsi96: Scsi96::new(25_000_000),
             scsi_irq: false,
-            sonic: Sonic::new(),
+            sonic: Sonic::new(board.hz),
             iosb: [0; 32],
             kiwi: [0; 64],
             scc_ready: 0,
@@ -477,6 +459,7 @@ impl QuadraBus {
         self.due[EV_IO] = self.cpu_time(self.io.next());
         self.due[EV_SCSI] = self.cpu_time(self.scsi96.due);
         self.due[EV_VIA2] = self.cpu_time(self.via2.next_tick().saturating_mul(io::E));
+        self.due[EV_SONIC] = self.sonic.due();
         self.next = *self.due.iter().min().unwrap();
     }
     #[inline(always)]
@@ -508,7 +491,8 @@ impl QuadraBus {
                     self.restart |= self.io.restart();
                 }
                 EV_SCSI => self.scsi96.event(),
-                _ => self.via2.advance(self.chip_time(at) / io::E),
+                EV_VIA2 => self.via2.advance(self.chip_time(at) / io::E),
+                _ => self.sonic.event(at, &mut Direct { ram: &mut self.ram, map: &self.map }),
             }
             self.lines_changed();
         }
@@ -629,10 +613,11 @@ impl QuadraBus {
             }
             5 => {
                 let r = (a >> 2) as usize & 63;
-                let old = self.sonic.regs[r] as u32;
-                let v = Self::long(a, size, write, if write.is_some() && r == Sonic::STATUS { 0 } else { old });
+                // Writing ones to the interrupt status clears it.
+                let old = if write.is_some() && r == sonic::ISR { 0 } else { self.sonic.read(r, self.now) };
+                let v = Self::long(a, size, write, old as u32);
                 if write.is_some() {
-                    self.sonic.write(r, v as u16);
+                    self.sonic.write(r, v as u16, self.now, &mut Direct { ram: &mut self.ram, map: &self.map });
                 }
                 self.lines_changed();
                 return Ok(v);
@@ -739,11 +724,7 @@ impl QuadraBus {
     }
     #[inline(always)]
     fn ram_index(&self, addr: u32) -> Option<usize> {
-        if addr >> 30 != 0 {
-            return None;
-        }
-        let base = self.map[(addr >> 22) as usize];
-        (base != NOTHING).then_some(base as usize + (addr as usize & (UNIT - 1)))
+        ram_index(&self.map, addr)
     }
     #[cold]
     fn unanswered<T>(&mut self) -> Result<T, BusError> {
@@ -901,7 +882,7 @@ impl Bus32 for QuadraBus {
         self.io.reset(self.chip_time(self.now));
         self.via2.reset();
         self.scsi96.reset();
-        self.sonic = Sonic::new();
+        self.sonic = Sonic::new(self.board.hz);
         self.overlay = true;
         self.restart = false;
         self.lines_changed();

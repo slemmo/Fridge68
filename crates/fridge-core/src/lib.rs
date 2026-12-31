@@ -33,6 +33,7 @@ pub mod scsi;
 pub mod scsi96;
 pub mod se;
 pub mod se30;
+pub mod sonic;
 pub mod swim;
 pub mod via;
 
