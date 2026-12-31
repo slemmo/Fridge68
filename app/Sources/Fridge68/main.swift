@@ -10,7 +10,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var mac: NSWindow!
     private var screen: ScreenView!
     /// The model that the Mac's window was last sized for.
-    private var fitted: MacModel?
+    private var fitted = (width: 0, height: 0)
     private var watching: Set<AnyCancellable> = []
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -50,6 +50,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
         screen = ScreenView(emulator: emulator)
         screen.captureChanged = { [weak self] on in self?.capture.on = on }
+        screen.pictureChanged = { [weak self] in self?.fitWindow() }
         screen.openSettings = { [weak self] in self?.showSettings(nil) }
         let bar = NSHostingView(rootView: StatusBar(emulator: emulator, capture: capture))
         let content = NSView()
@@ -82,20 +83,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private func start() {
         if emulator.session != nil && !confirm("Restart the Mac?", button: "Restart") { return }
         emulator.start()
-        guard let now = emulator.running?.mac else { return }
-        if now != fitted { fitWindow(now) }
+        guard emulator.running != nil else { return }
         showMac()
     }
-    /// Gives a new Mac a window of twice its size, or less on a small screen.
-    private func fitWindow(_ model: MacModel) {
-        fitted = model
-        let (w, h) = model.screen
-        mac.contentMinSize = NSSize(width: w, height: h + 26)
+    /// Gives a picture of a new size a window of twice that, or less on a small
+    /// screen. Also when the Mac changes the resolution of its monitor.
+    private func fitWindow() {
+        let (w, h) = screen.picture
+        guard fitted.width != w || fitted.height != h else { return }
+        fitted = (w, h)
         guard !mac.styleMask.contains(.fullScreen) else { return }
         let room = (mac.screen ?? NSScreen.main)?.visibleFrame.size ?? NSSize(width: 1280, height: 800)
-        let fits = 2 * w <= Int(room.width) && 2 * h + 26 + 28 <= Int(room.height)
+        let most = NSSize(width: room.width, height: room.height - 28)
+        let fits = 2 * w <= Int(most.width) && 2 * h + 26 <= Int(most.height)
         let old = mac.contentLayoutRect.size
-        let new = NSSize(width: fits ? 2 * w : w, height: (fits ? 2 * h : h) + 26)
+        let new = NSSize(
+            width: min(CGFloat(fits ? 2 * w : w), most.width), height: min(CGFloat((fits ? 2 * h : h) + 26), most.height))
         if old != new {
             mac.setContentSize(new)
             mac.center()
@@ -164,7 +167,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     @objc func ejectCD(_ sender: Any?) { emulator.ejectCD() }
     @objc func setSize(_ sender: NSMenuItem) {
         guard !mac.styleMask.contains(.fullScreen) else { return }
-        let (w, h) = (emulator.running?.mac ?? .plus).screen
+        let (w, h) = screen.picture
         mac.setContentSize(NSSize(width: w * sender.tag, height: h * sender.tag + 26))
     }
 

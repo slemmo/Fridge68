@@ -5,6 +5,7 @@
 //! advances machine time. That keeps device timing exact without the CPU
 //! knowing about any device.
 
+pub mod dsp3210;
 pub mod float80;
 pub mod m68000;
 pub mod m68030;

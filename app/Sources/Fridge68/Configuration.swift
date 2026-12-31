@@ -42,6 +42,8 @@ struct Configuration: Codable, Equatable {
     var cd: String?
     /// Missing in files from before there was Ethernet.
     var network: Bool?
+    /// Missing in files from before there was a choice.
+    var monitor: MacMonitor?
     var speed = MachineSpeed.exact
     var scaling = Scaling.whole
     var volume = 0.7
@@ -64,6 +66,8 @@ struct Configuration: Codable, Equatable {
     var hasCD: Bool { cdDrive ?? mac.quadra }
     /// Unless the user has chosen, a Mac with an Ethernet port is connected.
     var hasNetwork: Bool { mac.ethernet && network ?? true }
+    /// The monitor on the Macs with a choice.
+    var connected: MacMonitor { mac.quadra ? monitor ?? .multipleScan : .rgb13 }
     /// Apple's CD-ROM drives use 3. Another one if a hard disk has it.
     var cdSCSIID: Int? {
         guard hasCD else { return nil }

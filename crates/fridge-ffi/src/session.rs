@@ -5,6 +5,7 @@ use fridge_core::disk::{Disk, FileDisk};
 use fridge_core::floppy::Floppy;
 use fridge_core::folder::{self, FolderDisk};
 use fridge_core::machine::Picture;
+use fridge_core::screen::Monitor;
 use fridge_core::{pace, Machine, Model};
 use fridge_net::Router;
 use std::collections::VecDeque;
@@ -26,8 +27,7 @@ const MOST_ACCELERATION: f64 = 256.0;
 /// change its settings ejects the disc it is starting from, and needs it again.
 const CD_WAITS: u64 = 10;
 /// The largest picture of any Mac here.
-pub const MAX_WIDTH: usize = 640;
-pub const MAX_HEIGHT: usize = 480;
+pub use fridge_core::screen::{MAX_HEIGHT, MAX_WIDTH};
 
 /// Moves a file or folder to the Trash.
 pub type TrashFn = extern "C" fn(*const c_char) -> bool;
@@ -44,6 +44,7 @@ pub struct Config {
     pub cd: Option<usize>,
     /// Connect the Ethernet port, if there is one.
     pub network: bool,
+    pub monitor: Monitor,
     /// Where parameter RAM is kept between runs.
     pub pram: Option<PathBuf>,
     /// Seconds since 1904 in local time.
@@ -158,6 +159,7 @@ impl Session {
         let rom = read(&config.rom)?;
         let (model, _) = Model::of_rom(&rom)?;
         let mut mac = model.build(rom, config.ram_kb * 1024)?;
+        mac.set_monitor(config.monitor);
         for (id, path, read_only) in &config.hard_disks {
             if *id > 6 {
                 return Err(format!("SCSI ID {id} is not 0 to 6"));

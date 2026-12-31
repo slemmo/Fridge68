@@ -5,7 +5,7 @@
 //! It has its own memory and starts lines at the times that its registers give.
 
 use crate::machine::Picture;
-use crate::screen::{Screen, MAX_HEIGHT, MAX_WIDTH};
+use crate::screen::{Monitor, Screen, MAX_HEIGHT, MAX_WIDTH};
 
 // Offsets of registers in long words.
 const BASE_HI: usize = 0;
@@ -27,7 +27,7 @@ const LINE_END: usize = 17;
 const LINE_TOTAL: usize = 18;
 const FIRST: usize = 23;
 const END: usize = 24;
-const TOTAL: usize = 25;
+const TOTAL: usize = 19;
 
 const BLANKING: u32 = 1;
 const CURSOR: u32 = 4;
@@ -47,8 +47,7 @@ pub enum Clock {
 pub struct Dafb {
     pub vram: Vec<u8>,
     clock_hz: u64,
-    /// What the monitor puts on the three sense lines.
-    monitor: u8,
+    pub monitor: Monitor,
     clock: Clock,
     core: [u32; 16],
     swatch: [u32; 64],
@@ -81,11 +80,11 @@ pub struct Dafb {
 }
 
 impl Dafb {
-    pub fn new(clock_hz: u64, monitor: u8, clock: Clock) -> Self {
+    pub fn new(clock_hz: u64, clock: Clock) -> Self {
         let mut d = Self {
             vram: vec![0; if clock == Clock::Dp8531 { 2 } else { 1 } << 20],
             clock_hz,
-            monitor,
+            monitor: Monitor::default(),
             clock,
             running: false,
             core: [0; 16],
@@ -246,7 +245,7 @@ impl Dafb {
             0 => match r {
                 // A line is low if the Mac or the monitor pulls it down. The
                 // register shows the lines inverted.
-                SENSE => !(self.core[SENSE] & self.monitor as u32) & 7,
+                SENSE => !self.monitor.sense(!self.core[SENSE] as u8 & 7) as u32 & 7,
                 SCSI => self.core[SCSI] & !0x200 | (scsi as u32) << 9,
                 VERSION => ((self.clock != Clock::Dp8531) as u32 * 3) << 9,
                 0..=15 => self.core[r],

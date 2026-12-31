@@ -6,6 +6,7 @@ use fridge_core::disk::{Disk, FileDisk};
 use fridge_core::floppy::Floppy;
 use fridge_core::folder::{self, FolderDisk};
 use fridge_core::machine::{Machine, Picture};
+use fridge_core::screen::Monitor;
 use fridge_core::Model;
 use std::path::{Path, PathBuf};
 
@@ -23,6 +24,8 @@ IIci or Quadra 605, 700, 800 or 840AV.
   --hd ID=FILE        SCSI hard disk image, opened read-only unless --write
   --folder ID=DIR     a folder as a SCSI hard disk, read-only unless --write
   --cd FILE           disc in a CD-ROM drive, with SCSI ID 3
+  --monitor N         0 multiple scan, 1 13-inch, 2 12-inch, 3 16-inch, 4 19-inch,
+                      5 21-inch, 6 portrait
   --network           connect the Ethernet port, through the host's sockets
   --write             let the Mac change the disk image files and folders. What
                       it deletes from a folder is gone for good
@@ -59,6 +62,7 @@ fn main() {
     let (mut rom, mut ram, mut seconds) = (None, 4.0f64, 30.0f64);
     let (mut floppies, mut disks, mut cds, mut actions) = (vec![], vec![], vec![], vec![]);
     let (mut interactive, mut network) = (false, false);
+    let mut monitor = Monitor::default();
     let (mut write, mut state, mut trace, mut wav) = (false, false, 0usize, None);
     let mut peeks = vec![];
     let mut accelerate = 1.0f64;
@@ -89,6 +93,10 @@ fn main() {
             }
             "--state" => state = true,
             "--network" => network = true,
+            "--monitor" => {
+                let v = val().parse::<usize>().ok();
+                monitor = *v.and_then(|v| Monitor::ALL.get(v)).unwrap_or_else(|| fail("monitors are 0 to 6"));
+            }
             "--interactive" => interactive = true,
             "--peek" => {
                 let v = val();
@@ -106,6 +114,7 @@ fn main() {
     let (model, _) = Model::of_rom(&rom).unwrap_or_else(|e| fail(e));
     let mut mac = model.build(rom, ram).unwrap_or_else(|e| fail(e));
     let mac = &mut *mac;
+    mac.set_monitor(monitor);
     mac.set_pace((fridge_core::pace::EXACT as f64 / accelerate) as u32);
     let clock_hz = mac.clock_hz();
     for (i, f) in floppies.iter().take(2).enumerate() {
@@ -330,6 +339,12 @@ fn perform(mac: &mut dyn Machine, act: &str, out: &Path, write: bool) {
             mac.key(code(), false);
             wait(mac, 4);
         }
+        "peek" => {
+            let mut n = arg.split(',').filter_map(|h| u32::from_str_radix(h, 16).ok());
+            let (at, n) = (n.next().unwrap_or(0), n.next().unwrap_or(16) as usize);
+            println!("{at:08x} {:02x?}", &mac.ram_at(at)[..n]);
+        }
+        "state" => println!("{}", mac.describe()),
         "keydown" => mac.key(code(), true),
         "keyup" => mac.key(code(), false),
         "floppy" => mac.drives()[0].disk = Some(open_floppy(arg, write)),

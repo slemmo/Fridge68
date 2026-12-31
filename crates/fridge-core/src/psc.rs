@@ -6,6 +6,9 @@
 
 /// Sources on level 3.
 const ETHERNET: u8 = 1;
+/// Sources on level 5, both from the signal processor.
+const MESSAGE: u8 = 1;
+const LATE: u8 = 2;
 /// Sources on level 4.
 const SCC_A: u8 = 2;
 const SCC_B: u8 = 4;
@@ -100,7 +103,14 @@ pub struct Psc {
     sound: Sound,
     /// A sound frame is over: interrupt for the second VIA.
     pub sound_frame: bool,
+    /// The signal processor: reset, permission for the next bit to reset it,
+    /// and that two frames went by without an answer.
     dsp: u8,
+    message: bool,
+    /// Frames in a row that it did not answer.
+    missed: u32,
+    /// A frame begins for the signal processor.
+    pub tick: bool,
     pub due: u64,
 }
 
@@ -113,6 +123,9 @@ impl Psc {
             sound: Sound::default(),
             sound_frame: false,
             dsp: 3,
+            message: false,
+            missed: 0,
+            tick: false,
             due: u64::MAX,
         }
     }
@@ -130,6 +143,7 @@ impl Psc {
         let r = match level {
             3 => lines[2] as u8 * ETHERNET,
             4 => serial | (self.transfers() != 0) as u8 * TRANSFER,
+            5 => self.message as u8 * MESSAGE | (self.dsp & 4 != 0) as u8 * LATE,
             6 => serial,
             _ => 0,
         };
@@ -138,6 +152,23 @@ impl Psc {
     /// The highest level with a request, or 0.
     pub fn level(&self, lines: Lines) -> u8 {
         (3..7).rev().find(|&l| self.requests(l, lines) & self.enabled[l - 3] & 0x7f != 0).unwrap_or(0) as u8
+    }
+
+    // ---- signal processor ---------------------------------------------------------------
+
+    pub fn dsp_stopped(&self) -> bool {
+        self.dsp & 1 != 0
+    }
+    /// It changed its output pin.
+    pub fn message(&mut self) {
+        self.message = true;
+    }
+    /// It got the next frame; did it answer the last one?
+    pub fn frame_answered(&mut self, yes: bool) {
+        self.missed = if yes { 0 } else { self.missed + 1 };
+        if self.missed == 2 {
+            self.dsp |= 4;
+        }
     }
 
     // ---- registers --------------------------------------------------------------------
@@ -154,6 +185,7 @@ impl Psc {
             0x134..=0x167 if a & 11 == 0 => 0,
             0x130..=0x167 if a & 15 == 4 => self.enabled[(a >> 4 & 15) - 3],
             0x200..=0x203 => of_word(self.sound.control),
+            0x208..=0x20b => of_long(CODEC_VALID),
             0x204..=0x207 => of_long(self.sound.codec),
             0x20c..=0x20f => of_long(self.sound.offset << 6),
             0x210..=0x217 => of_long(self.sound.base[a >> 2 & 1]),
@@ -187,12 +219,14 @@ impl Psc {
                 let e = &mut self.enabled[(a >> 4 & 15) - 3];
                 *e = if first & 0x80 != 0 { *e | first & 0x7f } else { *e & !first };
             }
+            0x150 => self.message &= first & 1 == 0,
             0x200..=0x201 => {
                 let s = &mut self.sound;
                 let was = std::mem::replace(&mut s.control, high);
-                if (was ^ high) & 0x780 != 0 {
-                    // It starts from the beginning.
-                    (s.since, s.count, s.offset, s.at, s.out) = (now, 0, 0, now, [0; 2]);
+                if (was ^ high) & 0x780 != 0 || was & 0x1c0 == 0 {
+                    // It goes on at the same place in the buffer: the signal
+                    // processor counts the halves even when it was stopped.
+                    (s.since, s.count, s.at, s.out) = (now, 0, now, [0; 2]);
                     s.playing = s.base;
                 }
                 self.schedule();
@@ -289,9 +323,12 @@ impl Psc {
         s.out = [s.out[1], v];
         s.at = self.due;
         s.count += 1;
-        s.offset += 1;
-        if s.offset.is_multiple_of(s.size as u32) {
+        // Without data to move, only the frames go on.
+        let moving = s.control & 0x180 != 0;
+        s.offset += moving as u32;
+        if (if moving { s.offset as u64 } else { s.count }).is_multiple_of(s.size as u64) {
             self.sound_frame |= s.control & 0x40 != 0;
+            self.tick = s.control & 0x40 != 0;
         }
         if s.offset >= 2 * s.size as u32 {
             s.offset = 0;
@@ -309,6 +346,9 @@ impl Psc {
         (s.out[0] as i64 + (s.out[1] - s.out[0]) as i64 * part.min(whole) / whole) as i16
     }
 }
+
+/// Status of the codec: its input works, and nothing is plugged in.
+const CODEC_VALID: u32 = 0x40_0000;
 
 /// Steps of 1.5 dB down, times 65536.
 const GAIN: [i32; 16] =

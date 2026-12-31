@@ -46,7 +46,8 @@ final class Session {
                             hard_disks: disks.baseAddress, hard_disk_count: disks.count, pram: pram, clock: clock,
                             trash: moveToTrash,
                             cd_id: Int32(c.cdSCSIID ?? -1),
-                            network: c.hasNetwork)
+                            network: c.hasNetwork,
+                            monitor: FridgeMonitor(rawValue: c.connected.rawValue))
                         return fridge_start(&config, error, size)
                     }
                 }
@@ -122,7 +123,7 @@ final class Emulator: ObservableObject {
         guard let r = running else { return false }
         let c = configuration
         return r.rom != c.rom || r.ramKB != c.ramKB || r.floppyDrives != c.floppyDrives || r.hardDisks != c.hardDisks
-            || r.cdSCSIID != c.cdSCSIID || r.hasNetwork != c.hasNetwork
+            || r.cdSCSIID != c.cdSCSIID || r.hasNetwork != c.hasNetwork || r.connected != c.connected
     }
 
     func start() {

@@ -512,7 +512,16 @@ private struct DisplayPage: View {
                 Text("Fill the window").tag(Scaling.fit)
             }
             .pickerStyle(.radioGroup)
-            LabeledContent("Screen", value: c.mac.display)
+            if c.mac.quadra {
+                Picker("Monitor", selection: Binding(get: { c.connected }, set: { c.monitor = $0 })) {
+                    ForEach(MacMonitor.allCases) { Text($0.name).tag($0) }
+                }
+                if c.connected == .multipleScan {
+                    Note("Choose the resolution in the Mac's own Control Panel, under Monitors & Sound or Monitors. It changes at once, without a restart.")
+                }
+            } else {
+                LabeledContent("Screen", value: c.mac.display)
+            }
             Note("Whole pixels keeps every Mac pixel the same size.")
             if c.mac.colour { Note("Choose the number of colours in the Mac's own Control Panel, under Monitors.") }
         }

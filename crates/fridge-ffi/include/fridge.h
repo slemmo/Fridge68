@@ -5,8 +5,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define FRIDGE_MAX_WIDTH 640
-#define FRIDGE_MAX_HEIGHT 480
+#define FRIDGE_MAX_WIDTH 1280
+#define FRIDGE_MAX_HEIGHT 1024
 #define FRIDGE_AUDIO_RATE (7833600.0 / 352.0)
 
 typedef struct FridgeSession FridgeSession;
@@ -24,6 +24,17 @@ typedef enum {
     FridgeModelQuadra605 = 10,
     FridgeModelQuadra840av = 11,
 } FridgeModel;
+
+typedef enum {
+    // Changes its size when the Mac asks for it.
+    FridgeMonitorMultipleScan = 0,
+    FridgeMonitorRGB13 = 1,       // 640 x 480
+    FridgeMonitorRGB12 = 2,       // 512 x 384
+    FridgeMonitorRGB16 = 3,       // 832 x 624
+    FridgeMonitorRGB19 = 4,       // 1024 x 768
+    FridgeMonitorRGB21 = 5,       // 1152 x 870
+    FridgeMonitorPortrait = 6,    // 640 x 870, grays
+} FridgeMonitor;
 
 typedef struct {
     const char *path;             // a disk image, or a folder to show as a disk
@@ -46,6 +57,7 @@ typedef struct {
     // Connect the Ethernet port to the network, through ordinary sockets of
     // this app. Does nothing for a Mac that has no such port.
     bool network;
+    FridgeMonitor monitor;        // for the Macs with a choice, the Quadras
 } FridgeConfig;
 
 typedef struct {

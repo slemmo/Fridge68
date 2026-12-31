@@ -2,8 +2,44 @@
 
 use crate::machine::Picture;
 
-pub const MAX_WIDTH: usize = 1152;
-pub const MAX_HEIGHT: usize = 870;
+pub const MAX_WIDTH: usize = 1280;
+pub const MAX_HEIGHT: usize = 1024;
+
+/// What the Mac can find on its monitor port.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Monitor {
+    /// Changes its size when the Mac asks for it.
+    #[default]
+    MultipleScan = 0,
+    Rgb13 = 1,
+    Rgb12 = 2,
+    Rgb16 = 3,
+    Rgb19 = 4,
+    Rgb21 = 5,
+    Portrait = 6,
+}
+impl Monitor {
+    pub const ALL: [Self; 7] =
+        [Self::MultipleScan, Self::Rgb13, Self::Rgb12, Self::Rgb16, Self::Rgb19, Self::Rgb21, Self::Portrait];
+
+    /// The three sense lines while the Mac pulls some of them low. Newer
+    /// monitors join lines, so that each one pulled gives another pattern.
+    pub fn sense(self, pulled: u8) -> u8 {
+        // At rest, and the two other lines while line 2, 1 or 0 is low.
+        let (rest, codes) = match self {
+            // Apple's 20-inch model, which has the most sizes.
+            Self::MultipleScan => (6, [0b10, 0b00, 0b11]),
+            Self::Rgb13 => (6, [0b10, 0b10, 0b11]),
+            Self::Rgb12 => (2, [0b10, 0b00, 0b01]),
+            Self::Rgb16 => (7, [0b10, 0b11, 0b01]),
+            Self::Rgb19 => (7, [0b11, 0b10, 0b10]),
+            Self::Rgb21 => (0, [0, 0, 0]),
+            Self::Portrait => (1, [0b01, 0b01, 0b00]),
+        };
+        let spread = [codes[0], (codes[1] & 2) << 1 | codes[1] & 1, codes[2] << 1];
+        (0..3).filter(|i| pulled & 4 >> i != 0).fold(rest & !pulled, |v, i| v & spread[i])
+    }
+}
 
 struct Page {
     pixels: Vec<u8>,
@@ -75,5 +111,22 @@ impl Screen {
             pixels: &s.pixels[..s.row * s.height],
             palette: &s.palette,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sense_lines() {
+        // Apple's extended codes: the other two lines with 2, 1 and 0 pulled.
+        let code = |m: Monitor| {
+            let (a, b, c) = (m.sense(4), m.sense(2), m.sense(1));
+            (m.sense(0), (a & 3) << 4 | (b >> 1 & 2 | b & 1) << 2 | c >> 1)
+        };
+        let all = [(6, 0x23), (6, 0x2b), (2, 0x21), (7, 0x2d), (7, 0x3a), (0, 0), (1, 0x14)];
+        assert_eq!(Monitor::ALL.map(code), all);
+        assert!(Monitor::ALL.iter().enumerate().all(|(i, &m)| m as usize == i));
     }
 }

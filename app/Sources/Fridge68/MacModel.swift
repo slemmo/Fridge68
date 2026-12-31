@@ -43,8 +43,6 @@ enum MacModel: UInt32, Codable, CaseIterable, Identifiable {
         case .quadra840av: "68040 at 40 MHz"
         }
     }
-    /// The size of its screen in pixels.
-    var screen: (width: Int, height: Int) { colour ? (640, 480) : (512, 342) }
     var colour: Bool { self == .iisi || self == .iici || quadra }
     var quadra: Bool {
         switch self {
@@ -84,6 +82,30 @@ enum MacModel: UInt32, Codable, CaseIterable, Identifiable {
         case .se30, .iici: 8192
         case .quadra605, .quadra700: 20480
         case .quadra800, .quadra840av: 32768
+        }
+    }
+}
+
+/// The monitors that can be connected to a Quadra. Same numbers as in fridge.h.
+enum MacMonitor: UInt32, Codable, CaseIterable, Identifiable {
+    case multipleScan = 0
+    case rgb12 = 2
+    case rgb13 = 1
+    case rgb16 = 3
+    case rgb19 = 4
+    case rgb21 = 5
+    case portrait = 6
+
+    var id: UInt32 { rawValue }
+    var name: String {
+        switch self {
+        case .multipleScan: "Multiple Scan 20, up to 1152 × 870"
+        case .rgb12: "12-inch colour, 512 × 384"
+        case .rgb13: "13-inch colour, 640 × 480"
+        case .rgb16: "16-inch colour, 832 × 624"
+        case .rgb19: "19-inch colour, 1024 × 768"
+        case .rgb21: "21-inch colour, 1152 × 870"
+        case .portrait: "Portrait, 640 × 870, grays"
         }
     }
 }

@@ -6,6 +6,7 @@
 
 pub mod session;
 
+use fridge_core::screen::Monitor;
 use fridge_core::Model;
 use session::{Command, Config, Session, Speed, Status, MAX_HEIGHT, MAX_WIDTH};
 use std::ffi::{c_char, CStr, OsStr};
@@ -30,6 +31,7 @@ pub struct FridgeConfig {
     trash: Option<session::TrashFn>,
     cd_id: i32,
     network: bool,
+    monitor: u32,
 }
 
 unsafe fn path(p: *const c_char) -> PathBuf {
@@ -62,6 +64,7 @@ pub unsafe extern "C" fn fridge_start(c: *const FridgeConfig, error: *mut c_char
         trash: c.trash,
         cd: usize::try_from(c.cd_id).ok(),
         network: c.network,
+        monitor: Monitor::ALL.get(c.monitor as usize).copied().unwrap_or_default(),
     };
     match Session::start(config) {
         Ok(s) => Box::into_raw(Box::new(s)),

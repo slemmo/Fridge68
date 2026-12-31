@@ -20,6 +20,9 @@ final class ScreenView: MTKView, MTKViewDelegate {
     private var rest = CGPoint.zero
     var captureChanged: (Bool) -> Void = { _ in }
     var openSettings: () -> Void = {}
+    /// The size of the Mac's picture, and who wants to know when it changes.
+    private(set) var picture = (width: 640, height: 480)
+    var pictureChanged: () -> Void = {}
 
     init(emulator: Emulator) {
         self.emulator = emulator
@@ -94,6 +97,9 @@ final class ScreenView: MTKView, MTKViewDelegate {
             if texture?.width != Int(width) || texture?.height != Int(height) {
                 texture = device?.makeTexture(descriptor: .texture2DDescriptor(
                     pixelFormat: .rgba8Unorm, width: Int(width), height: Int(height), mipmapped: false))
+                picture = (Int(width), Int(height))
+                // Not in the middle of drawing.
+                DispatchQueue.main.async { [weak self] in self?.pictureChanged() }
             }
             texture?.replace(
                 region: MTLRegionMake2D(0, 0, Int(width), Int(height)), mipmapLevel: 0,

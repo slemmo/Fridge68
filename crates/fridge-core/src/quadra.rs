@@ -18,15 +18,13 @@ use crate::manager::Helper;
 use crate::model::Model;
 use crate::pace::{self, Pace};
 use crate::rtc::Rtc;
+use crate::screen::Monitor;
 use crate::scsi::Scsi;
 use crate::scsi96::Scsi96;
 use crate::se30::{get, put};
 use crate::sonic::{self, Sonic};
 use crate::via::{self, Effect, Via};
 use fridge_cpu::{Bus32, BusError, M68040};
-
-/// What the 13" RGB monitor puts on its sense lines.
-const MONITOR: u8 = 6;
 
 // Clocks per access. Apple published none of these; they are estimates from
 // the speed of the memory chips.
@@ -288,7 +286,7 @@ impl MacQuadra {
             io,
             via2: Via::new(),
             slot_irq: false,
-            dafb: Dafb::new(board.hz, MONITOR, clock),
+            dafb: Dafb::new(board.hz, clock),
             scsi96: Scsi96::new(25_000_000),
             scsi_irq: false,
             sonic: Sonic::new(board.hz),
@@ -357,6 +355,9 @@ impl Machine for MacQuadra {
 
     fn picture(&self) -> Picture<'_> {
         self.bus.dafb.picture()
+    }
+    fn set_monitor(&mut self, m: Monitor) {
+        self.bus.dafb.monitor = m;
     }
     fn audio(&mut self) -> &mut Vec<i16> {
         &mut self.bus.io.audio

@@ -5,7 +5,7 @@
 //! one first. Offsets here are those of the first bit.
 
 use crate::machine::Picture;
-use crate::screen::{Screen, MAX_HEIGHT, MAX_WIDTH};
+use crate::screen::{Monitor, Screen, MAX_HEIGHT, MAX_WIDTH};
 
 const PENDING: usize = 0x000;
 const ENABLE: usize = 0x004;
@@ -15,6 +15,8 @@ const DIVIDE: usize = 0x020;
 const WIDE_BUS: usize = 0x04c;
 const CONVOLVE: usize = 0x054;
 const SYNC_OFF: usize = 0x06c;
+/// These pull line 0, 1 or 2 low. The bit for line 0 is the other way round.
+const PULL: usize = 0x05c;
 const SENSE: usize = 0x080;
 const STRIDE: usize = 0x08c;
 const BASE: usize = 0x0c0;
@@ -31,8 +33,7 @@ const LINE: usize = 0x6c0;
 pub struct Civic {
     pub vram: Vec<u8>,
     clock_hz: u64,
-    /// What the monitor puts on the three sense lines.
-    monitor: u8,
+    pub monitor: Monitor,
     bits: [bool; 0x200],
     /// The memory controller picks the reference for the dot clock.
     pub ntsc: bool,
@@ -60,11 +61,11 @@ pub struct Civic {
 }
 
 impl Civic {
-    pub fn new(clock_hz: u64, monitor: u8, vram: usize) -> Self {
+    pub fn new(clock_hz: u64, vram: usize) -> Self {
         let mut c = Self {
             vram: vec![0; vram],
             clock_hz,
-            monitor,
+            monitor: Monitor::default(),
             bits: [false; 0x200],
             ntsc: false,
             synth: [0; 2],
@@ -201,7 +202,7 @@ impl Civic {
             // Low when a picture from outside has arrived.
             CAPTURED => true,
             SYNC_OFF => !self.bit(a),
-            SENSE..=0x88 => self.monitor >> ((a - SENSE) >> 2) & 1 != 0,
+            SENSE..=0x88 => self.monitor.sense(self.field(PULL, 3) as u8 ^ 1) >> ((a - SENSE) >> 2) & 1 != 0,
             LINE..=0x6ec => self.line >> ((a - LINE) >> 2) & 1 != 0,
             _ => self.bit(a),
         }) as u32

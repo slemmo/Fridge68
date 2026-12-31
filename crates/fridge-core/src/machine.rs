@@ -3,6 +3,7 @@
 use crate::ethernet::Cable;
 use crate::iwm::Drive;
 use crate::rtc::Rtc;
+use crate::screen::Monitor;
 use crate::scsi::Scsi;
 
 /// A finished picture. Pixels are packed from the top bit down.
@@ -112,6 +113,8 @@ pub trait Machine: Send {
     /// Let go of every key and the mouse button.
     fn release_input(&mut self);
 
+    /// Plug in another monitor. Only while it is off, and only some Macs.
+    fn set_monitor(&mut self, _: Monitor) {}
     /// Its Ethernet port, if it has one.
     fn ethernet(&mut self) -> Option<&mut Cable> {
         None

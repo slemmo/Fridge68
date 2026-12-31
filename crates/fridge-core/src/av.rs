@@ -5,7 +5,11 @@
 //! data between chips and memory, and CIVIC makes the picture. Time is in clocks
 //! of the processor.
 //!
-//! Missing so far: the DSP3210 signal processor and video input.
+//! The DSP3210 signal processor shares the memory with the main processor. It
+//! runs in short bursts, which the two cannot tell from running at once: they
+//! only talk through memory and interrupts.
+//!
+//! Missing so far: sound input and video input.
 
 use crate::civic::Civic;
 use crate::cuda::Cuda;
@@ -19,16 +23,16 @@ use crate::newage::{Memory, NewAge};
 use crate::pace::{self, Pace};
 use crate::psc::{self, Psc};
 use crate::rtc::Rtc;
+use crate::screen::Monitor;
 use crate::scsi::Scsi;
 use crate::scsi96::Scsi96;
 use crate::se30::{get, put};
+use fridge_cpu::dsp3210::{Dsp3210, DspBus};
 use fridge_cpu::{Bus32, BusError, M68040};
 
 const HZ: u64 = 40_000_000;
 /// Clocks of the shared chips in 15625 processor clocks.
 const CHIPS: u64 = 3060;
-/// What the 13" RGB monitor puts on its sense lines.
-const MONITOR: u8 = 6;
 
 // Clocks per access, from Apple's developer note where it has them.
 const RAM_READ: u64 = 6;
@@ -48,6 +52,14 @@ const PIECE: u32 = 16;
 const PIECE_TIME: u64 = 128;
 /// The PSC moves a packet this long after it can: 20 microseconds.
 const PACKET_TIME: u64 = 800;
+/// The signal processor does one instruction in 4 clocks of 66.6667 MHz, which
+/// is 5 in 12 clocks here.
+const DSP: (u64, u64) = (5, 12);
+/// Clocks between its bursts.
+const DSP_BURST: u64 = 2400;
+/// Microseconds at the original speed after it was started: the system waits
+/// for its answer in a counted loop.
+const DSP_START: u64 = 2_000_000;
 /// The Ethernet address in Apple's PROM, each byte backwards. The last two
 /// make all of them together $FF.
 const STATION: [u8; 8] = [0x10, 0, 0xe0, 0x90, 0xe0, 0x40, 0, 0x3f];
@@ -67,6 +79,7 @@ const EV_SOUND: usize = 5;
 const EV_FLOPPY: usize = 6;
 const EV_CABLE: usize = 7;
 const EV_PACKET: usize = 8;
+const EV_DSP: usize = 9;
 
 // Flags of the second VIA, of which the PSC has only three registers.
 const SCSI_DATA: u8 = 1;
@@ -79,7 +92,7 @@ pub struct AvBus {
     pub now: u64,
     pace: Pace,
     next: u64,
-    due: [u64; 9],
+    due: [u64; 10],
 
     ram: Vec<u8>,
     /// Size of each bank and where it begins in `ram`.
@@ -97,6 +110,7 @@ pub struct AvBus {
     civic: Civic,
     scsi96: Scsi96,
     psc: Psc,
+    dsp: Dsp3210,
     mace: Mace,
     floppy: NewAge,
     scc_ready: u64,
@@ -134,7 +148,7 @@ impl MacAv {
             now: 0,
             pace: Pace::default(),
             next: 0,
-            due: [u64::MAX; 9],
+            due: [u64::MAX; 10],
             ram: vec![0; ram_size],
             banks,
             map: [NOTHING; 128],
@@ -144,9 +158,10 @@ impl MacAv {
             overlay: true,
             io,
             via2_enabled: 0,
-            civic: Civic::new(HZ, MONITOR, VRAM_SIZE),
+            civic: Civic::new(HZ, VRAM_SIZE),
             scsi96: Scsi96::new(25_000_000),
             psc: Psc::new(HZ),
+            dsp: Dsp3210::new(),
             mace: Mace::new(HZ),
             floppy: NewAge::new(),
             scc_ready: 0,
@@ -213,6 +228,9 @@ impl Machine for MacAv {
     fn picture(&self) -> Picture<'_> {
         self.bus.civic.picture()
     }
+    fn set_monitor(&mut self, m: Monitor) {
+        self.bus.civic.monitor = m;
+    }
     fn audio(&mut self) -> &mut Vec<i16> {
         &mut self.bus.io.audio
     }
@@ -268,7 +286,7 @@ impl Machine for MacAv {
     fn describe(&self) -> String {
         let c = &self.cpu;
         format!(
-            "pc {:08x} sr {:04x} vbr {:08x} cacr {:x} halted {} stopped {} overlay {}\nd {:08x?}\na {:08x?}\nscsi {:?}\n{}",
+            "pc {:08x} sr {:04x} vbr {:08x} cacr {:x} halted {} stopped {} overlay {}\nd {:08x?}\na {:08x?}\nscsi {:?}\n{}\ndsp {}",
             c.pc,
             c.sr(),
             c.vbr,
@@ -280,6 +298,7 @@ impl Machine for MacAv {
             c.a,
             self.bus.scsi96,
             self.bus.civic.describe(),
+            self.bus.dsp.describe(),
         )
     }
 }
@@ -323,6 +342,10 @@ impl AvBus {
             _ if !self.can_transfer() => u64::MAX,
             u64::MAX => self.now + PIECE_TIME,
             due => due,
+        };
+        self.due[EV_DSP] = match self.dsp.idle_for() {
+            0 => (self.due[EV_DSP]).min(self.now + DSP_BURST),
+            idle => (self.dsp.time().saturating_add(idle).saturating_add(1)).saturating_mul(DSP.1) / DSP.0,
         };
         self.due[EV_CABLE] = self.mace.due();
         self.due[EV_PACKET] = match self.due[EV_PACKET] {
@@ -376,6 +399,15 @@ impl AvBus {
                         4 => get(rom, a as usize & (ROM_SIZE - 4), 4),
                         _ => place(map, a & !3).map_or(0, |i| get(ram, i, 4)),
                     });
+                    if std::mem::take(&mut self.psc.tick) && !self.dsp.in_reset {
+                        self.dsp_run(at);
+                        let late = self.dsp.pulse();
+                        self.psc.frame_answered(!late);
+                    }
+                }
+                EV_DSP => {
+                    self.due[EV_DSP] = u64::MAX;
+                    self.dsp_run(at);
                 }
                 EV_FLOPPY => {
                     let mut m = FloppyMemory { psc: &mut self.psc, ram: &mut self.ram, map: &self.map };
@@ -420,6 +452,28 @@ impl AvBus {
         self.psc.moved(psc::SCSI, n);
         let now = self.chip_time(at);
         self.scsi96.window_done(&mut self.io.scsi, now);
+    }
+
+    // ---- signal processor --------------------------------------------------------------
+
+    fn dsp_run(&mut self, at: u64) {
+        let slots = at * DSP.0 / DSP.1;
+        let mut shared = DspMemory { ram: &mut self.ram, map: &self.map, psc: &self.psc };
+        self.dsp.run_until(slots, &mut shared);
+        if std::mem::take(&mut self.dsp.rang) {
+            self.psc.message();
+        }
+    }
+    /// Its reset line follows the PSC.
+    fn dsp_reset(&mut self) {
+        let stop = self.psc.dsp_stopped();
+        if stop != self.dsp.in_reset {
+            self.dsp_run(self.now);
+            self.dsp.reset(stop);
+            if !stop {
+                self.hold(DSP_START);
+            }
+        }
     }
 
     // ---- packets to and from Ethernet --------------------------------------------------
@@ -586,6 +640,7 @@ impl AvBus {
                 let v = match write {
                     Some(v) => {
                         self.psc.write(a, size, v, self.now);
+                        self.dsp_reset();
                         0
                     }
                     None => self.psc.read(a, size, self.lines()),
@@ -675,6 +730,31 @@ impl AvBus {
             }
             _ => self.unanswered(),
         }
+    }
+}
+
+/// What the signal processor finds outside of itself: the memory of the Mac, and
+/// Apple's devices at $F0000000.
+struct DspMemory<'a> {
+    ram: &'a mut [u8],
+    map: &'a [u32; 128],
+    psc: &'a Psc,
+}
+impl DspBus for DspMemory<'_> {
+    fn read(&mut self, addr: u32, size: u32) -> Result<u32, BusError> {
+        if let Some(i) = place(self.map, addr) {
+            return Ok(get(self.ram, i, size));
+        }
+        match addr {
+            0xf073_1000..=0xf073_2fff => Ok(self.psc.read(addr - 0xf073_1000, size, [false; 3])),
+            0xf000_0000..=0xf07f_ffff => Ok(0),
+            _ => Err(BusError),
+        }
+    }
+    fn write(&mut self, addr: u32, size: u32, v: u32) -> Result<(), BusError> {
+        let i = place(self.map, addr).ok_or(BusError)?;
+        put(self.ram, i, size, v);
+        Ok(())
     }
 }
 
@@ -813,6 +893,7 @@ impl Bus32 for AvBus {
         self.scsi96.reset();
         self.civic.reset();
         self.psc = Psc::new(HZ);
+        self.dsp.reset(true);
         self.mace.reset();
         self.floppy = NewAge::new();
         self.via2_enabled = 0;
