@@ -43,7 +43,9 @@ IIci or Quadra 605, 700, 800 or 840AV.
                       key=CODE, keydown=CODE, keyup=CODE (Mac key codes),
                       to=X,Y (mouse), point=X,Y,
                       type=TEXT (_ is a space), clipboard (print it), floppy=FILE (insert into the internal
-                      drive), wait=SECONDS, record=SECONDS,NAME (sound)
+                      drive), wait=SECONDS, record=SECONDS,NAME (sound),
+                      profile=SECONDS,NAME (how often each instruction runs
+                      and its clocks, as a text file)
   --interactive       after --seconds, take actions from standard input, one on
                       a line, until it ends
   --state             print the machine state at the end
@@ -383,6 +385,23 @@ fn perform(mac: &mut dyn Machine, act: &str, out: &Path, write: bool) {
             wait(mac, frames as u64);
             let p = out.join(format!("{file}.wav"));
             std::fs::write(&p, wav_file(mac.audio())).unwrap_or_else(|e| fail(format!("{}: {e}", p.display())));
+        }
+        "profile" => {
+            let (time, file) = arg.split_once(',').unwrap_or_else(|| fail("profile=SECONDS,NAME"));
+            let s = time.parse::<f64>().unwrap_or_else(|_| fail(format!("bad number {time}")));
+            let until = mac.now() + (s * mac.clock_hz() as f64) as u64;
+            let mut seen = std::collections::BTreeMap::<u32, (u16, u64, u64)>::new();
+            while mac.now() < until && !mac.powered_off() {
+                let (at, op, before) = (mac.pc(), mac.opcode(), mac.now());
+                mac.step();
+                let e = seen.entry(at).or_default();
+                *e = (op.unwrap_or(e.0), e.1 + 1, e.2 + mac.now() - before);
+                mac.audio().clear();
+            }
+            let text: String =
+                seen.iter().map(|(a, (op, n, clocks))| format!("{a:08x} {op:04x} {n} {clocks}\n")).collect();
+            let p = out.join(format!("{file}.txt"));
+            std::fs::write(&p, text).unwrap_or_else(|e| fail(format!("{}: {e}", p.display())));
         }
         "down" | "up" => mac.set_button(name == "down"),
         "click" => {
