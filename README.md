@@ -38,8 +38,7 @@ Quadra 605, 700, 800 and 840AV with Mac OS 8.1.
   and a DHCP server in the TCP/IP control panel. The 840AV's DSP3210 signal
   processor runs Apple's own software, which makes its sound in Mac OS. Its video input takes the host's camera, a movie
   file or a test picture (`--test-video` on the command line), for Apple Video Player and other programs that use
-  QuickTime. Its sound input takes the host's
-  microphone (`--test-sound` for a tone). Sound input is missing.
+  QuickTime. Its sound input takes the host's microphone, or a tone (`--test-sound`).
   With the multiple scan monitor (`--monitor`, or Display in the app), Mac OS changes the resolution up to
   1152 x 870.
 
