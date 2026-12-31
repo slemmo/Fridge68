@@ -374,13 +374,13 @@ impl PlusBus {
         if self.pace.fast(self.now) {
             return 0;
         }
+        // The memory's cycles take 4 clocks, in step with the picture. Outside
+        // the picture too: that fits the speed of real ones.
         let pos = self.now - self.line_start;
-        let video = pos < ACTIVE && self.line < HEIGHT as u32 && pos & 4 != 0;
-        if video || pos >= LINE - 4 {
-            4 - (pos & 3)
-        } else {
-            0
-        }
+        let at = pos.next_multiple_of(4);
+        let video = at < ACTIVE && self.line < HEIGHT as u32 && at & 4 != 0;
+        let sound = (LINE - 4..LINE).contains(&at);
+        at - pos + if video || sound { 4 } else { 0 }
     }
 
     // ---- inputs -----------------------------------------------------------------------
