@@ -1,7 +1,7 @@
 //! Boots a Mac without a window. A script of timed actions drives the mouse
 //! and keyboard and saves screenshots, which makes boots testable anywhere.
 
-use fridge_core::cdrom::Cdrom;
+use fridge_core::cdrom::{self, Cdrom};
 use fridge_core::disk::{Disk, FileDisk};
 use fridge_core::floppy::Floppy;
 use fridge_core::folder::{self, FolderDisk};
@@ -28,9 +28,12 @@ IIci or Quadra 605, 700, 800 or 840AV.
   --seconds N         emulated time to run (default 30)
   --out DIR           where screenshots go (default .)
   --wav FILE          save the sound
-  --do T:ACTION       at T seconds: shot=NAME, move=DX,DY, goto=X,Y, click, down, up,
+  --do T:ACTION       at T seconds: shot=NAME, move=DX,DY, click, down, up,
                       key=CODE, keydown=CODE, keyup=CODE (Mac key codes),
-                      floppy=FILE (insert into the internal drive)
+                      to=X,Y (mouse), floppy=FILE (insert into the internal
+                      drive), wait=SECONDS
+  --interactive       after --seconds, take actions from standard input, one on
+                      a line, until it ends
   --state             print the machine state at the end
   --peek ADDR,LEN     dump memory at the end (hexadecimal)
   --trace N           print the last N instruction addresses at the end
@@ -54,6 +57,7 @@ fn main() {
     let mut args = std::env::args().skip(1);
     let (mut rom, mut ram, mut seconds) = (None, 4.0f64, 30.0f64);
     let (mut floppies, mut disks, mut cds, mut actions) = (vec![], vec![], vec![], vec![]);
+    let mut interactive = false;
     let (mut write, mut state, mut trace, mut wav) = (false, false, 0usize, None);
     let mut peeks = vec![];
     let mut accelerate = 1.0f64;
@@ -83,6 +87,7 @@ fn main() {
                 actions.push((t.parse::<f64>().unwrap_or_else(|_| fail("bad time in --do")), act.to_string()));
             }
             "--state" => state = true,
+            "--interactive" => interactive = true,
             "--peek" => {
                 let v = val();
                 let mut n = v.split(',').map(|h| usize::from_str_radix(h, 16).unwrap_or_else(|_| fail("bad --peek")));
@@ -118,8 +123,10 @@ fn main() {
     }
 
     for f in &cds {
-        let d = FileDisk::open(Path::new(f), true).unwrap_or_else(|e| fail(format!("{f}: {e}")));
-        mac.scsi().cdroms[3] = Some(Cdrom::new(Some(Box::new(d))));
+        let d = cdrom::open(Path::new(f)).unwrap_or_else(|e| fail(format!("{f}: {e}")));
+        let mut drive = Cdrom::new(None);
+        drive.insert(d);
+        mac.scsi().cdroms[3] = Some(drive);
     }
 
     actions.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -172,6 +179,15 @@ fn main() {
                 save_floppy(&floppies[d], disk);
                 eprintln!("[{:.2}s] drive {d}: disk ejected", mac.now() as f64 / clock_hz as f64);
             }
+        }
+    }
+    if interactive {
+        for line in std::io::stdin().lines().map_while(Result::ok) {
+            for act in line.split_whitespace() {
+                perform(mac, act, &out, write);
+                mac.audio().clear();
+            }
+            println!("[{:.2}s] {line}", mac.now() as f64 / clock_hz as f64);
         }
     }
     sync(mac, true);
@@ -246,25 +262,32 @@ fn perform(mac: &mut dyn Machine, act: &str, out: &Path, write: bool) {
                 wait(mac, 1);
             }
         }
-        "goto" => {
-            let (x, y) = arg.split_once(',').unwrap_or_else(|| fail("goto=X,Y"));
-            let n = |s: &str| s.parse::<i32>().unwrap_or_else(|_| fail(format!("bad number {s}")));
-            let goal = [n(x), n(y)];
-            for _ in 0..4000 {
-                // The Mac keeps the pointer's position at 0x830, vertical first.
-                let r = mac.ram_at(0x830);
-                let at = [2, 0].map(|a| i16::from_be_bytes([r[a], r[a + 1]]) as i32);
-                if at == goal {
-                    return;
+        "to" => {
+            // The system keeps the mouse position at $830, vertical first.
+            let (x, y) = arg.split_once(',').unwrap_or_else(|| fail("to=X,Y"));
+            let n = |s: &str| s.parse::<i16>().unwrap_or_else(|_| fail(format!("bad number {s}")));
+            let (x, y) = (n(x), n(y));
+            for _ in 0..2000 {
+                let m = mac.ram_at(0x830);
+                let (dy, dx) = (y - i16::from_be_bytes([m[0], m[1]]), x - i16::from_be_bytes([m[2], m[3]]));
+                if dx.abs() <= 1 && dy.abs() <= 1 {
+                    break;
                 }
-                let step = |i: usize| {
-                    let d: i32 = goal[i] - at[i];
-                    d.signum() * if d.abs() > 12 { 8 } else { d.abs().min(2) }
-                };
-                mac.move_mouse(step(0), step(1));
+                let step = |d: i16| (d as i32 / 4).clamp(-6, 6) + if d.abs() < 4 { d.signum() as i32 } else { 0 };
+                mac.move_mouse(step(dx), step(dy));
                 wait(mac, 2);
             }
-            fail(format!("the pointer did not reach {arg}"));
+        }
+        "wait" => {
+            let s = arg.parse::<f64>().unwrap_or_else(|_| fail(format!("bad number {arg}")));
+            let until = mac.now() + (s * mac.clock_hz() as f64) as u64;
+            while mac.now() < until && !mac.powered_off() {
+                mac.run_frame();
+                mac.audio().clear();
+                if mac.frames() % 60 == 0 {
+                    sync(mac, false);
+                }
+            }
         }
         "down" | "up" => mac.set_button(name == "down"),
         "click" => {

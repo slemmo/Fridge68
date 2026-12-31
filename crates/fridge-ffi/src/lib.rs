@@ -28,6 +28,7 @@ pub struct FridgeConfig {
     pram: *const c_char,
     clock: u32,
     trash: Option<session::TrashFn>,
+    cd_id: i32,
 }
 
 unsafe fn path(p: *const c_char) -> PathBuf {
@@ -58,6 +59,7 @@ pub unsafe extern "C" fn fridge_start(c: *const FridgeConfig, error: *mut c_char
         pram: (!c.pram.is_null()).then(|| path(c.pram)),
         clock: c.clock,
         trash: c.trash,
+        cd: usize::try_from(c.cd_id).ok(),
     };
     match Session::start(config) {
         Ok(s) => Box::into_raw(Box::new(s)),
@@ -118,6 +120,14 @@ pub unsafe extern "C" fn fridge_insert(s: *mut Session, drive: u32, p: *const c_
 pub unsafe extern "C" fn fridge_eject(s: *mut Session, drive: u32) {
     (*s).send(Command::Eject(drive as usize));
 }
+#[no_mangle]
+pub unsafe extern "C" fn fridge_insert_cd(s: *mut Session, p: *const c_char) {
+    (*s).send(Command::InsertCd(path(p)));
+}
+#[no_mangle]
+pub unsafe extern "C" fn fridge_eject_cd(s: *mut Session) {
+    (*s).send(Command::EjectCd);
+}
 
 #[no_mangle]
 pub unsafe extern "C" fn fridge_frame(
@@ -143,6 +153,10 @@ pub unsafe extern "C" fn fridge_status(s: *mut Session) -> Status {
 #[no_mangle]
 pub unsafe extern "C" fn fridge_disk(s: *mut Session, drive: u32, text: *mut c_char, size: usize) -> bool {
     (*s).disk(drive as usize).map(|p| put(&p.to_string_lossy(), text, size)).is_some()
+}
+#[no_mangle]
+pub unsafe extern "C" fn fridge_cd(s: *mut Session, text: *mut c_char, size: usize) -> bool {
+    (*s).cd().map(|p| put(&p.to_string_lossy(), text, size)).is_some()
 }
 #[no_mangle]
 pub unsafe extern "C" fn fridge_message(s: *mut Session, text: *mut c_char, size: usize) -> bool {

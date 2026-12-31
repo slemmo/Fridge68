@@ -6,7 +6,7 @@
 #include <unistd.h>
 
 int main(int argc, char **argv) {
-    assert(argc == 3);
+    assert(argc == 3 || argc == 4);
     setbuf(stdout, NULL);
     char text[200];
     assert(fridge_check_rom(argv[1], text, sizeof text));
@@ -21,14 +21,20 @@ int main(int argc, char **argv) {
     assert(!fridge_check_rom("/nonexistent", text, 10) && strlen(text) == 9);
 
     FridgeHardDisk hd = {argv[2], 3, true};
-    FridgeConfig c = {argv[1], least, 2, &hd, 1, NULL, 3000000000u, NULL};
+    FridgeConfig c = {argv[1], least, 2, &hd, 1, NULL, 3000000000u, NULL, -1};
+    if (argc == 4) c.cd_id = 4;
     FridgeConfig bad = c;
     bad.ram_kb = 3000;
+    assert(!fridge_start(&bad, text, sizeof text));
+    puts(text);
+    bad = c;
+    bad.cd_id = 3;
     assert(!fridge_start(&bad, text, sizeof text));
     puts(text);
     FridgeSession *s = fridge_start(&c, text, sizeof text);
     assert(s);
     fridge_speed(s, FridgeSpeedUnlimited);
+    if (argc == 4) fridge_insert_cd(s, argv[3]);
     fridge_insert(s, 1, "/nonexistent", false);
     // The 840AV looks for hard disks late.
     for (int i = 0; i < 15 && (i < 2 || !fridge_status(s).hd_activity); i++) sleep(1);
@@ -51,6 +57,15 @@ int main(int argc, char **argv) {
     st = fridge_status(s);
     printf("%.0f%%, processor %.1f times as fast\n", st.speed_percent, st.acceleration);
     assert(st.speed_percent > 95 && st.speed_percent < 105 && st.acceleration > 1);
+    if (argc == 4) {
+        assert(fridge_cd(s, text, sizeof text) && !strcmp(text, argv[3]));
+        fridge_eject_cd(s);
+        fridge_insert_cd(s, "/nonexistent");
+        sleep(1);
+        assert(!fridge_cd(s, text, sizeof text) && !fridge_status(s).cd_waiting);
+        assert(fridge_message(s, text, sizeof text));
+        puts(text);
+    }
     fridge_stop(s);
     return 0;
 }

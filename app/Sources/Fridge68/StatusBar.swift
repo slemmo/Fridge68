@@ -11,6 +11,7 @@ struct StatusBar: View {
             if emulator.running?.floppyDrives == 2 {
                 drive(1, emulator.status.drives.1.motor != 0, Int(emulator.status.drives.1.track), emulator.status.drives.1.waiting != 0)
             }
+            if emulator.running?.hasCD == true { cd }
             if !(emulator.running?.hardDisks.isEmpty ?? true) {
                 HStack(spacing: 5) {
                     Light(on: emulator.hardDiskLight, color: .orange)
@@ -36,6 +37,25 @@ struct StatusBar: View {
         let percent = "\(Int(status.speed_percent.rounded()))%"
         guard status.acceleration > 1 else { return percent }
         return "\(percent), processor ×\(String(format: "%.1f", status.acceleration))"
+    }
+    private var cd: some View {
+        Menu {
+            Button("Insert disc…") {
+                if let url = Panels.open() { emulator.insertCD(url) }
+            }
+            Button("Force eject") { emulator.ejectCD() }
+                .disabled(emulator.cd == nil && emulator.status.cd_waiting == 0)
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "opticaldisc")
+                Text(emulator.cd.map { ($0 as NSString).lastPathComponent } ?? "No CD")
+                    .lineLimit(1).truncationMode(.middle)
+                if emulator.status.cd_waiting != 0 { Text("(next disc waiting)").foregroundStyle(.secondary) }
+            }
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .fixedSize()
     }
     private func drive(_ i: Int, _ motor: Bool, _ track: Int, _ waiting: Bool) -> some View {
         Menu {

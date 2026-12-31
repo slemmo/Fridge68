@@ -19,9 +19,9 @@ cp "$2" "$out/test-hd.img"
 target/release/fridge68 --rom "$rom" --ram 4 --out "$out" --write \
     --hd "0=$out/test-hd.img" --folder "3=$out/Shared" --seconds 180 \
     --do 70:shot=folder-1-desktop \
-    --do 75:goto=$x,108 --do 84:click --do 84.2:click --do 88:shot=folder-2-shared \
-    --do 90:goto=$x,56 --do 96:click --do 96.2:click --do 100:shot=folder-3-disk \
-    --do 101:goto=110,108 --do 112:down --do 112.5:goto=$x,108 --do 122:up \
+    --do 75:to=$x,108 --do 84:click --do 84.2:click --do 88:shot=folder-2-shared \
+    --do 90:to=$x,51 --do 96:click --do 96.2:click --do 100:shot=folder-3-disk \
+    --do 101:to=110,108 --do 112:down --do 112.5:to=$x,108 --do 122:up \
     --do 175:shot=folder-4-copied
 n=$(ls "$out/Shared/System Folder" | grep -vc '^\._')
 [ "$n" = 20 ] && echo "ok: all 20 files arrived" || { echo "FAILED: $n of 20 files arrived"; exit 1; }

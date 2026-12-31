@@ -104,7 +104,8 @@ impl Scsi {
     pub fn attach(&mut self, id: usize, disk: Box<dyn Disk>) {
         self.targets[id] = Some(Target { disk, sense: 0, asc: 0 });
     }
-    fn answers(&self, id: usize) -> bool {
+    /// Whether a device has this ID.
+    pub fn answers(&self, id: usize) -> bool {
         id < 7 && (self.targets[id].is_some() || self.cdroms[id].is_some())
     }
     pub fn reset(&mut self) {

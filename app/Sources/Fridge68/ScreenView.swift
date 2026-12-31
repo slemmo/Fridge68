@@ -222,6 +222,12 @@ final class ScreenView: MTKView, MTKViewDelegate {
         let list = files(sender)
         // The first empty drive, or else wait for the first drive.
         for url in list {
+            // Larger than any floppy
+            let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+            if size > 4 << 20, emulator.running?.hasCD == true {
+                emulator.insertCD(url)
+                continue
+            }
             let drives = 0..<(emulator.running?.floppyDrives ?? 1)
             emulator.insert(url, drive: drives.first { emulator.disks[$0] == nil } ?? 0)
         }

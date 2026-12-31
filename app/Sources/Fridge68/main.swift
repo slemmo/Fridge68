@@ -158,6 +158,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if let url = Panels.open() { emulator.insert(url, drive: sender.tag) }
     }
     @objc func ejectDisk(_ sender: NSMenuItem) { emulator.eject(sender.tag) }
+    @objc func insertCD(_ sender: Any?) {
+        if let url = Panels.open() { emulator.insertCD(url) }
+    }
+    @objc func ejectCD(_ sender: Any?) { emulator.ejectCD() }
     @objc func setSize(_ sender: NSMenuItem) {
         guard !mac.styleMask.contains(.fullScreen) else { return }
         let (w, h) = (emulator.running?.mac ?? .plus).screen
@@ -176,6 +180,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             return true
         case #selector(insertDisk): return on && item.tag < (emulator.running?.floppyDrives ?? 0)
         case #selector(ejectDisk): return on && emulator.disks[item.tag] != nil
+        case #selector(insertCD): return emulator.running?.hasCD == true
+        case #selector(ejectCD): return emulator.cd != nil
         case #selector(setSize): return mac.isVisible
         default: return true
         }
@@ -228,6 +234,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             own("Insert Disk in External Drive…", #selector(insertDisk), tag: 1),
             own("Force Eject Internal Drive", #selector(ejectDisk)),
             own("Force Eject External Drive", #selector(ejectDisk), tag: 1),
+            .separator(),
+            own("Insert CD…", #selector(insertCD)),
+            own("Force Eject CD", #selector(ejectCD)),
         ])
         _ = menu("View", [
             own("Actual Size", #selector(setSize), "1", tag: 1),
