@@ -2,7 +2,7 @@
 # Read and write a floppy and a SCSI disk through a ROM's own drivers.
 # Usage: scripts/rom-disk-test.sh ROM [ACCELERATE [DRIVES]]   (bring your own ROM; never commit it)
 # FRIDGE_OPTIONS: more options for the command line.
-# Needs m68k-linux-gnu binutils and python3.
+# Needs python3.
 set -e
 cd "$(dirname "$0")/.."
 rom=$1
@@ -14,6 +14,7 @@ trap 'rm -r "$t"' EXIT
 case $(od -An -tx1 -N4 "$rom" | tr -d ' ') in
     4d1e* | 4d1f8172 | b2e362a8) ram=1 kinds="floppy scsi" ;;
     b306e171 | a49f9914) ram=1 kinds="floppy hd-floppy scsi" ;;
+    9779d2c4 | 97851db6) ram=8 kinds="floppy scsi" ;; # Macintosh II
     36b7fb6c) ram=5 kinds="floppy hd-floppy scsi" ;;
     *) ram=8 kinds="floppy hd-floppy scsi" ;;
 esac

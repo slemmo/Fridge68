@@ -10,7 +10,7 @@ use crate::machine::Picture;
 use crate::se30::{get, put};
 use fridge_cpu::state;
 
-const ROM: &[u8; 0x4000] = include_bytes!("card.bin");
+const ROM: &[u8] = include_bytes!("card.bin");
 const VRAM: usize = 0xf0_0000;
 
 /// In the order of the driver's list.
@@ -65,7 +65,9 @@ pub struct Card {
     /// memory is also at $s00000 in the slot, so that $Fss00000 finds it either
     /// way. Nowhere in other Macs.
     window: usize,
-    rom: &'static [u8; 0x4000],
+    /// There it is also at the end of the first megabyte, as the first version of the
+    /// Macintosh II's ROM looks for it with 24-bit addresses only.
+    rom: &'static [u8],
 }
 
 impl Card {
@@ -170,10 +172,14 @@ impl Card {
     pub fn read(&self, addr: u32, size: u32) -> u32 {
         let a = self.place(addr);
         if a + size as usize <= VRAM {
+            let early = 0x10_0000 - self.rom.len();
+            if self.window < VRAM && (early..0x10_0000).contains(&(addr as usize & 0xff_ffff)) {
+                return self.rom_read(a - early, size);
+            }
             return get(&self.vram, a, size);
         }
-        if let Some(a) = a.checked_sub(0x100_0000 - ROM.len()) {
-            return if a + size as usize <= ROM.len() { get(self.rom, a, size) } else { 0 };
+        if let Some(a) = a.checked_sub(0x100_0000 - self.rom.len()) {
+            return self.rom_read(a, size);
         }
         let v = match a.wrapping_sub(VRAM) & !3 {
             0 => u32::from_be_bytes(*b"FR68"),
@@ -187,6 +193,13 @@ impl Card {
             _ => 0,
         };
         v << (8 * (addr & 3)) >> (32 - 8 * size)
+    }
+    fn rom_read(&self, a: usize, size: u32) -> u32 {
+        if a + size as usize <= self.rom.len() {
+            get(self.rom, a, size)
+        } else {
+            0
+        }
     }
     /// Registers take long words. True if one was written, which may have
     /// changed the interrupt line.
@@ -264,6 +277,19 @@ mod tests {
             })
         };
         assert_eq!((0..ROM.len() - 120).step_by(2).filter(|&i| find(i)).count(), 1);
+    }
+    #[test]
+    fn in_a_macintosh_ii() {
+        let mut c = Card::with_window(9, 15_667_200);
+        // The format block, for 32-bit and for 24-bit addresses.
+        assert_eq!((c.read(0xf9ff_fffa, 4), c.read(0xf90f_fffa, 4)), (0x5a93_2bc7, 0x5a93_2bc7));
+        // The last pixels of the largest screen that reaches that far.
+        let last = 1920 * 1080 / 2 - 4;
+        c.write(0xf900_0000 + last, 4, 0x0123_4567);
+        assert_eq!((c.read(0xf900_0000 + last, 4), c.read(0xf990_0000 + last, 4)), (0x0123_4567, 0x0123_4567));
+        // And behind the ROM, there is still memory.
+        c.write(0xf99f_fffc, 4, 5);
+        assert_eq!(c.read(0xf99f_fffc, 4), 5);
     }
     #[test]
     fn registers() {

@@ -1,13 +1,19 @@
 #!/bin/sh
 # Build test disks: make.sh floppy|hd-floppy|scsi OUT
-# Needs m68k-linux-gnu binutils and python3.
+# Needs python3, and m68k-linux-gnu binutils if our code for the disks has changed:
+# without them, it uses what was assembled last, the .bin files here.
 set -e
 here=$(dirname "$0")
 t=$(mktemp -d)
 src=boot; [ "$1" = scsi ] && src=scsi
 size=819200; [ "$1" = hd-floppy ] && size=1474560
-m68k-linux-gnu-as -m68000 --register-prefix-optional --defsym SIZE=$size -o "$t/o" "$here/$src.s"
-m68k-linux-gnu-objcopy -O binary "$t/o" "$t/bin"
+if command -v m68k-linux-gnu-as > /dev/null; then
+    m68k-linux-gnu-as -m68000 --register-prefix-optional --defsym SIZE=$size -o "$t/o" "$here/$src.s"
+    m68k-linux-gnu-objcopy -O binary "$t/o" "$t/bin"
+    cmp -s "$t/bin" "$here/$1.bin" || cp "$t/bin" "$here/$1.bin"
+else
+    cp "$here/$1.bin" "$t/bin"
+fi
 python3 - "$1" "$t/bin" "$2" $size <<'P'
 import random, struct, sys
 kind, code, out = sys.argv[1], open(sys.argv[2], 'rb').read(), sys.argv[3]

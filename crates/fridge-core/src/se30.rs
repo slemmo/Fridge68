@@ -429,7 +429,9 @@ impl Se30Bus {
     }
     fn via1_access(&mut self, reg: u8, write: Option<u8>) -> u8 {
         self.e_cycle();
-        let result = self.io.via1(reg, self.now / HALF, 0xff, write);
+        // A6 low: a Macintosh II, or a IIx. Its ROM looks for the floppy chip by it.
+        let pins = if self.slots.is_some() { 0xbf } else { 0xff };
+        let result = self.io.via1(reg, self.now / HALF, pins, write);
         if write.is_some() {
             self.overlay = self.io.via1.port_a(0xff) & 0x10 != 0;
             if self.io.via1.port_b(0xff) & 0x40 != 0 {
