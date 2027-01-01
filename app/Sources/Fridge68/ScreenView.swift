@@ -33,8 +33,16 @@ final class ScreenView: MTKView, MTKViewDelegate {
         super.init(frame: .zero, device: MTLCreateSystemDefaultDevice())
         delegate = self
         clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
-        preferredFramesPerSecond = 60
+        // MTKView's own timer can stop for good when its window is closed and
+        // opened again, so we drive it ourselves.
+        isPaused = true
+        enableSetNeedsDisplay = false
         makePipeline()
+        drive()
+        let watch = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.watchDrawing() }
+        }
+        RunLoop.main.add(watch, forMode: .common)
         registerForDraggedTypes([.fileURL])
         monitor = NSEvent.addLocalMonitorForEvents(matching: [
             .keyDown, .keyUp, .flagsChanged, .mouseMoved, .leftMouseDragged, .leftMouseUp, .leftMouseDown,
@@ -81,6 +89,53 @@ final class ScreenView: MTKView, MTKViewDelegate {
             NSLog("Fridge68: Metal: %@", String(describing: error))
         }
         queue = device.makeCommandQueue()
+    }
+
+    private var link: AnyObject?
+    private var ticker: Timer?
+    /// When the last picture was drawn, and how often drawing had to be started
+    /// since.
+    private var drawn = ProcessInfo.processInfo.systemUptime
+    private var attempts = 0
+
+    /// Draw 60 times a second, in step with the display if it lets us.
+    private func drive() {
+        if #available(macOS 14.0, *) { (link as? CADisplayLink)?.invalidate() }
+        ticker?.invalidate()
+        (link, ticker) = (nil, nil)
+        if #available(macOS 14.0, *), attempts < 3 {
+            let l = displayLink(target: self, selector: #selector(tick))
+            l.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 60, preferred: 60)
+            l.add(to: .main, forMode: .common)
+            link = l
+        } else {
+            let t = Timer(timeInterval: 1 / 60, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.tick() }
+            }
+            RunLoop.main.add(t, forMode: .common)
+            ticker = t
+        }
+    }
+    @objc private func tick() {
+        drawn = ProcessInfo.processInfo.systemUptime
+        if link != nil { attempts = 0 }
+        draw()
+    }
+    private func watchDrawing() {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard emulator.session != nil, let window, window.isVisible, window.occlusionState.contains(.visible) else {
+            drawn = now // nothing to draw: give it time when that changes
+            return
+        }
+        guard now - drawn > 0.5 else { return }
+        NSLog("Fridge68: the screen was not drawn, starting again")
+        attempts += 1
+        drawn = now
+        drive()
+    }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        drive()
     }
 
     nonisolated func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
