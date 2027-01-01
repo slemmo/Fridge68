@@ -7,6 +7,7 @@ struct SettingsView: View {
         case about = "About"
         case configurations = "Configurations"
         case machine = "Quickstart"
+        case states = "Saved states"
         case cpu = "CPU and speed"
         case memory = "ROM and memory"
         case floppies = "Floppy drives"
@@ -24,6 +25,7 @@ struct SettingsView: View {
             case .about: "info.circle"
             case .configurations: "tray.full"
             case .machine: "desktopcomputer"
+            case .states: "clock.arrow.circlepath"
             case .cpu: "cpu"
             case .memory: "memorychip"
             case .floppies: "opticaldiscdrive"
@@ -38,7 +40,7 @@ struct SettingsView: View {
         }
     }
     private static let groups: [(String, [Page])] = [
-        ("Settings", [.about, .machine, .configurations]),
+        ("Settings", [.about, .machine, .configurations, .states]),
         ("Hardware", [.cpu, .memory, .floppies, .hardDisks, .cd, .network, .video]),
         ("Host", [.display, .sound, .input]),
     ]
@@ -46,6 +48,8 @@ struct SettingsView: View {
     @ObservedObject var emulator: Emulator
     let start: () -> Void
     let resume: () -> Void
+    let saveState: () -> Void
+    let loadState: (SavedState) -> Void
     @State private var page: Page? = .machine
 
     var body: some View {
@@ -89,6 +93,7 @@ struct SettingsView: View {
         case .about: AboutPage()
         case .configurations: ConfigurationsPage(emulator: emulator)
         case .machine: MachinePage(emulator: emulator)
+        case .states: StatesPage(emulator: emulator, save: saveState, load: loadState)
         case .cpu: SpeedPage(c: $emulator.configuration)
         case .memory: MemoryPage(emulator: emulator)
         case .floppies: FloppyPage(emulator: emulator)
@@ -117,9 +122,9 @@ struct SettingsView: View {
             Spacer()
             Text(emulator.configuration.name).foregroundStyle(.secondary)
             if emulator.session == nil {
-                Button("Start", action: start).keyboardShortcut(.defaultAction)
+                Button("Start", action: start).keyboardShortcut(.defaultAction).disabled(emulator.busy != nil)
             } else {
-                Button("Restart", action: start)
+                Button("Restart", action: start).disabled(emulator.busy != nil)
                 Button("Resume", action: resume).keyboardShortcut(.defaultAction)
             }
         }
@@ -135,7 +140,7 @@ private struct Page<Content: View>: View {
     }
 }
 
-private struct Note: View {
+struct Note: View {
     let text: String
     init(_ text: String) { self.text = text }
     var body: some View {

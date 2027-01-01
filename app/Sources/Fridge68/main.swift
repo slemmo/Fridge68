@@ -4,7 +4,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation, NSMenuDelegate {
     private let emulator = Emulator()
     private let capture = CaptureState()
     private var settings: NSWindow!
@@ -13,6 +13,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     /// The model that the Mac's window was last sized for.
     private var fitted = (width: 0, height: 0)
     private var watching: Set<AnyCancellable> = []
+    private let stateMenu = NSMenu(title: "Go On from a Saved State")
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.mainMenu = makeMenu()
@@ -46,7 +47,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         settings.contentView = NSHostingView(
             rootView: SettingsView(
                 emulator: emulator, start: { [weak self] in self?.start() },
-                resume: { [weak self] in self?.showMac() }))
+                resume: { [weak self] in self?.showMac() },
+                saveState: { [weak self] in self?.saveState(nil) },
+                loadState: { [weak self] in self?.load($0) }))
         settings.center()
 
         screen = ScreenView(emulator: emulator)
@@ -129,7 +132,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     func windowDidResignKey(_ notification: Notification) { screen.release() }
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        guard confirm("Switch the Mac off?", button: "Switch Off") else { return false }
+        guard emulator.busy == nil, confirm("Switch the Mac off?", button: "Switch Off") else { return false }
         emulator.stop()
         showSettings(nil)
         return true
@@ -139,7 +142,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         return true
     }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard confirm("Quit Fridge68?", button: "Quit") else { return .terminateCancel }
+        guard emulator.busy == nil, confirm("Quit Fridge68?", button: "Quit") else { return .terminateCancel }
         ConfigurationStore.saveLastUsed(emulator.configuration)
         emulator.stop()
         return .terminateNow
@@ -182,6 +185,62 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do { try image.write(to: url) } catch { emulator.error = error.localizedDescription }
     }
+    @objc func saveState(_ sender: Any?) {
+        emulator.saveState(picture: screen.snapshot()?.representation(using: .png, properties: [:]))
+    }
+    @objc func loadLastState(_ sender: Any?) {
+        emulator.listStates()
+        if let s = emulator.states.first { load(s) }
+    }
+    @objc func loadState(_ sender: NSMenuItem) {
+        if let s = sender.representedObject as? SavedState { load(s) }
+    }
+    private func load(_ state: SavedState) {
+        screen.release()
+        emulator.load(state) { [weak self] changed in
+            self?.agree(to: state, changed) ?? (false, false)
+        } done: { [weak self] running in
+            guard let self else { return }
+            if running {
+                self.showMac()
+            } else {
+                self.mac.orderOut(nil)
+                self.showSettings(nil)
+            }
+        }
+    }
+    /// Asks before something is lost by going back to a state.
+    private func agree(to state: SavedState, _ changed: [String]) -> (go: Bool, keep: Bool) {
+        let running = emulator.session != nil
+        if !running && changed.isEmpty { return (true, false) }
+        let alert = NSAlert()
+        alert.messageText = "Go back to “\(state.name)”?"
+        var text: [String] = []
+        if running { text.append("The Mac that is running is switched off. Save its state first if you want to come back to it.") }
+        if !changed.isEmpty {
+            text.append("These disks have changed since then, and go back too: \(changed.joined(separator: ", ")).")
+            alert.showsSuppressionButton = true
+            alert.suppressionButton?.title = "Keep a copy of the disks as they are now"
+            alert.suppressionButton?.state = .on
+        }
+        alert.informativeText = text.joined(separator: "\n\n")
+        alert.addButton(withTitle: "Go Back")
+        alert.addButton(withTitle: "Cancel")
+        let go = alert.runModal() == .alertFirstButtonReturn
+        return (go, alert.suppressionButton?.state == .on)
+    }
+    /// Fills the menu of saved states when it opens.
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        guard menu === stateMenu else { return }
+        emulator.listStates()
+        menu.items = emulator.states.prefix(20).map { s in
+            let i = NSMenuItem(title: s.name, action: #selector(loadState), keyEquivalent: "")
+            i.target = self
+            i.representedObject = s
+            return i
+        }
+        if menu.items.isEmpty { menu.addItem(NSMenuItem(title: "No saved states", action: nil, keyEquivalent: "")) }
+    }
     @objc func setSize(_ sender: NSMenuItem) {
         guard !mac.styleMask.contains(.fullScreen) else { return }
         let (w, h) = screen.picture
@@ -192,6 +251,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let on = emulator.session != nil
         switch item.action {
         case #selector(resetMac), #selector(interruptMac), #selector(copyScreen), #selector(saveScreen), #selector(typeClipboard): return on
+        case #selector(saveState(_:)): return on && emulator.busy == nil
+        case #selector(loadLastState), #selector(loadState): return emulator.busy == nil
         case #selector(pauseMac):
             item.title = emulator.paused ? "Resume" : "Pause"
             return on
@@ -246,12 +307,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             .separator(),
             own("Type the Clipboard in the Mac", #selector(typeClipboard), "v"),
         ])
+        let states = NSMenuItem(title: stateMenu.title, action: nil, keyEquivalent: "")
+        stateMenu.delegate = self
+        states.submenu = stateMenu
         _ = menu("Machine", [
             own("Pause", #selector(pauseMac), "p"),
             .separator(),
             own("Exact Speed", #selector(setSpeed), "e", tag: MachineSpeed.exact.rawValue),
             own("Accelerated Processor", #selector(setSpeed), "t", tag: MachineSpeed.accelerated.rawValue),
             own("Unlimited Speed", #selector(setSpeed), "u", tag: MachineSpeed.unlimited.rawValue),
+            .separator(),
+            own("Save State", #selector(saveState(_:)), "k"),
+            own("Go Back to the Last State", #selector(loadLastState), "l"),
+            states,
             .separator(),
             own("Reset…", #selector(resetMac), "r"),
             own("Programmer's Interrupt", #selector(interruptMac)),

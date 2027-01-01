@@ -28,6 +28,8 @@ struct StatusBar: View {
         .background(.bar)
     }
     private var hint: String {
+        if let busy = emulator.busy { return busy }
+        if emulator.justSaved { return "State saved" }
         if emulator.status.halted != 0 { return "The Mac has halted. Reset it from the Machine menu." }
         if emulator.status.testing != 0 {
             return "The Mac is testing its memory. The screen is black until that is done."

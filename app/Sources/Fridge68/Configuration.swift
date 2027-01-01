@@ -180,14 +180,17 @@ enum ConfigurationStore {
         try? write(configuration, to: lastUsed)
     }
 
-    private static func read(_ url: URL) throws -> Configuration {
+    static func read(_ url: URL) throws -> Configuration {
         var c = try JSONDecoder().decode(Configuration.self, from: Data(contentsOf: url))
         while c.floppies.count < 2 { c.floppies.append(Floppy()) }
         return c
     }
     private static func write(_ configuration: Configuration, to url: URL) throws {
+        try data(configuration).write(to: url, options: .atomic)
+    }
+    static func data(_ configuration: Configuration) throws -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        try encoder.encode(configuration).write(to: url, options: .atomic)
+        return try encoder.encode(configuration)
     }
 }

@@ -75,6 +75,13 @@ click capture the mouse, as some games need. Text that you copy in the Mac
 is on your own clipboard too, and Control-Command-V types your clipboard in the
 Mac, whatever keyboard layout it has.
 
+Control-Command-K saves the running Mac as it is, and Control-Command-L goes back to
+the last saved state. Others are in the Machine menu and on the Saved states page. A
+state holds copies of the disk images too, and puts them back with the Mac; the
+newer ones can stay next to them. Folders do not go back in time. States do not hold
+the ROM, and only work with the version of Fridge68 that made them, unless nothing
+in the emulated hardware has changed.
+
 If the compiler reports a redefinition of `SwiftBridging`, an old file is left in
 the command line tools. Reinstall them.
 

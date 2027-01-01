@@ -4,7 +4,7 @@ import CFridge
 import Foundation
 
 /// Reads a C string that `fill` writes into a buffer.
-private func text<R>(_ fill: (UnsafeMutablePointer<CChar>, Int) -> R) -> (R, String) {
+func engineText<R>(_ fill: (UnsafeMutablePointer<CChar>, Int) -> R) -> (R, String) {
     var buffer = [CChar](repeating: 0, count: 2048)
     let result = buffer.withUnsafeMutableBufferPointer { fill($0.baseAddress!, $0.count) }
     return (result, String(cString: buffer))
@@ -28,9 +28,12 @@ final class Session {
     private let sound = AVAudioEngine()
     private let samples = UnsafeMutablePointer<Int16>.allocate(capacity: 4096)
 
-    init(_ c: Configuration) throws {
+    /// `state`: a saved state to go on from.
+    init(_ c: Configuration, state: URL? = nil) throws {
         let paths = c.hardDisks.map { strdup($0.path) }
         defer { paths.forEach { free($0) } }
+        let statePath = state.flatMap { strdup($0.path) }
+        defer { free(statePath) }
         let disks = zip(c.hardDisks, paths).map { disk, path in
             FridgeHardDisk(path: path, scsi_id: UInt32(disk.scsiID), read_only: disk.readOnly)
         }
@@ -38,7 +41,7 @@ final class Session {
         let local = now.timeIntervalSince1970 + Double(TimeZone.current.secondsFromGMT(for: now))
         let clock = UInt32(truncatingIfNeeded: Int64(local) + 2_082_844_800) // 1904 to 1970
 
-        let (handle, message) = text { error, size in
+        let (handle, message) = engineText { error, size in
             c.rom.withCString { rom in
                 ConfigurationStore.parameterRAM(c).path.withCString { pram in
                     disks.withUnsafeBufferPointer { disks in
@@ -50,7 +53,7 @@ final class Session {
                             network: c.hasNetwork,
                             monitor: FridgeMonitor(rawValue: c.connected.rawValue),
                             fpu: c.hasFPU ? 1 : -1,
-                            state: nil,
+                            state: statePath,
                             full_test: c.fullTest ?? false)
                         return fridge_start(&config, error, size)
                     }
@@ -112,6 +115,11 @@ final class Emulator: ObservableObject {
     @Published private(set) var hardDiskLight = false
     @Published private(set) var paused = false
     @Published var error: String?
+    /// What is going on with a saved state, in words.
+    @Published private(set) var busy: String?
+    /// A state was saved a moment ago.
+    @Published private(set) var justSaved = false
+    @Published private(set) var states: [SavedState] = []
 
     /// What the chosen ROM file is. Nil while it is being read.
     @Published private(set) var rom: ROMCheck?
@@ -134,9 +142,12 @@ final class Emulator: ObservableObject {
         let c = configuration
         return r.rom != c.rom || r.ramKB != c.ramKB || r.floppyDrives != c.floppyDrives || r.hardDisks != c.hardDisks
             || r.cdSCSIID != c.cdSCSIID || r.hasNetwork != c.hasNetwork || r.connected != c.connected
+            || r.hasFPU != c.hasFPU
     }
 
-    func start() {
+    /// `state`: go on from this one, with the configuration it was saved with.
+    func start(from state: SavedState? = nil) {
+        guard busy == nil else { return }
         let rom = Self.checkROM(configuration.rom)
         adopt(rom)
         guard rom.model != nil else {
@@ -145,13 +156,10 @@ final class Emulator: ObservableObject {
         }
         stop()
         do {
-            let s = try Session(configuration)
+            let s = try Session(configuration, state: state?.url)
             s.setVolume(configuration.volume)
             fridge_speed(s.handle, UInt32(configuration.speed.rawValue))
-            for (i, f) in configuration.floppies.prefix(configuration.floppyDrives).enumerated() where !f.path.isEmpty {
-                fridge_insert(s.handle, UInt32(i), f.path, f.readOnly)
-            }
-            if configuration.hasCD, let cd = configuration.cd, !cd.isEmpty { fridge_insert_cd(s.handle, cd) }
+            if state == nil { insertDisks(s) }
             session = s
             running = configuration
             connectVideo()
@@ -167,6 +175,89 @@ final class Emulator: ObservableObject {
         RunLoop.main.add(timer, forMode: .common) // also while a menu is open
         self.timer = timer
     }
+    /// The disks that are in the drives from the start.
+    private func insertDisks(_ s: Session) {
+        for (i, f) in configuration.floppies.prefix(configuration.floppyDrives).enumerated() where !f.path.isEmpty {
+            fridge_insert(s.handle, UInt32(i), f.path, f.readOnly)
+        }
+        if configuration.hasCD, let cd = configuration.cd, !cd.isEmpty { fridge_insert_cd(s.handle, cd) }
+    }
+
+    // MARK: Saved states
+
+    func listStates() {
+        let new = SavedState.all()
+        if new != states { states = new }
+    }
+    /// Freeze the running Mac in a new state. It waits for a moment, and goes on.
+    func saveState(picture: Data?) {
+        guard busy == nil, let s = session, var c = running else { return }
+        (c.speed, c.volume, c.scaling) = (configuration.speed, configuration.volume, configuration.scaling)
+        let url = SavedState.place(for: c.name)
+        busy = "Saving the state…"
+        Task {
+            do {
+                let settings = try ConfigurationStore.data(c)
+                try await Task.detached { try StateFiles.save(s, to: url, settings: settings, picture: picture) }.value
+                justSaved = true
+            } catch { self.error = "Could not save the state: \(error.localizedDescription)" }
+            busy = nil
+            listStates()
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            justSaved = false
+        }
+    }
+    /// Switch to a saved state. `agree` gets the disks that have to go back in
+    /// time, and answers if they may, and if the newer ones are to be kept.
+    func load(_ state: SavedState, agree: @escaping ([String]) -> (go: Bool, keep: Bool), done: @escaping (Bool) -> Void) {
+        guard busy == nil else { return }
+        busy = "Reading the state…"
+        let wasPaused = paused
+        if session != nil, !wasPaused { togglePause() }
+        Task {
+            var changed = false
+            do {
+                let c = try state.configuration()
+                let changes = try await Task.detached { try StateFiles.changes(state.url) }.value
+                let answer = agree(changes)
+                if answer.go {
+                    stop()
+                    busy = "Putting the disks back…"
+                    // Switching off may have written more to them.
+                    try await Task.detached { try StateFiles.restoreDisks(state.url, keep: answer.keep) }.value
+                    configuration = c
+                    busy = nil
+                    start(from: state)
+                    changed = true
+                }
+            } catch { self.error = "Could not go on from the state: \(error.localizedDescription)" }
+            busy = nil
+            if !changed, session != nil, !wasPaused, paused { togglePause() }
+            if changed || session == nil { done(session != nil) }
+        }
+    }
+    func delete(_ state: SavedState) {
+        guard busy == nil else { return }
+        busy = "Deleting…"
+        Task {
+            do { try await Task.detached { try StateFiles.remove(state.url) }.value } catch {
+                self.error = error.localizedDescription
+            }
+            busy = nil
+            listStates()
+        }
+    }
+    /// Returns what identifies it from now on.
+    func rename(_ state: SavedState, to name: String) -> String? {
+        let url = SavedState.file(name.trimmingCharacters(in: .whitespaces))
+        do { try FileManager.default.moveItem(at: state.url, to: url) } catch {
+            self.error = error.localizedDescription
+            return nil
+        }
+        listStates()
+        return url.path
+    }
+
     /// Switches the Mac off. Disk changes are saved before this returns.
     func stop() {
         timer?.invalidate()
@@ -210,15 +301,15 @@ final class Emulator: ObservableObject {
         if light != hardDiskLight { hardDiskLight = light }
         status = new
         let names = (0..<2).map { d -> String? in
-            let (present, path) = text { fridge_disk(h, UInt32(d), $0, $1) }
+            let (present, path) = engineText { fridge_disk(h, UInt32(d), $0, $1) }
             return present ? path : nil
         }
         if names != disks { disks = names }
-        let (loaded, disc) = text { fridge_cd(h, $0, $1) }
+        let (loaded, disc) = engineText { fridge_cd(h, $0, $1) }
         if cd != (loaded ? disc : nil) { cd = loaded ? disc : nil }
         shareClipboard(h)
         if error == nil {
-            let (any, message) = text { fridge_message(h, $0, $1) }
+            let (any, message) = engineText { fridge_message(h, $0, $1) }
             if any { error = message }
         }
         if new.powered_off != 0 {
@@ -325,7 +416,7 @@ final class Emulator: ObservableObject {
     /// Which Mac a ROM is for and its name, or what is wrong with it.
     nonisolated static func checkROM(_ path: String) -> ROMCheck {
         if path.isEmpty { return ROMCheck(path: path, message: "Choose the ROM file of your Mac.") }
-        let (model, message) = text { fridge_check_rom(path, $0, $1) }
+        let (model, message) = engineText { fridge_check_rom(path, $0, $1) }
         return ROMCheck(path: path, model: MacModel(rawValue: model), message: message)
     }
     /// Whether the running Mac uses this file.
@@ -346,7 +437,7 @@ final class Emulator: ObservableObject {
                 return false
             }
         }
-        let (ok, message) = text { fridge_create_image(url.path, bytes, $0, $1) }
+        let (ok, message) = engineText { fridge_create_image(url.path, bytes, $0, $1) }
         if !ok { error = "Could not create \(url.lastPathComponent): \(message)" }
         return ok
     }
