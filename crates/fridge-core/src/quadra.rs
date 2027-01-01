@@ -25,6 +25,7 @@ use crate::scsi96::Scsi96;
 use crate::se30::{get, put};
 use crate::sonic::{self, Sonic};
 use crate::via::{self, Effect, Via};
+use fridge_cpu::state;
 use fridge_cpu::{Bus32, BusError, M68040};
 
 // Clocks per access. Apple published none of these; they are estimates from
@@ -948,3 +949,7 @@ impl Bus32 for QuadraBus {
         self.lines_changed();
     }
 }
+
+state!(Mcu { staged, banks });
+state!(QuadraBus { now, pace, next, due, banks, map, memc, mcu, overlay, io, via2, slot_irq, dafb, scsi96, scsi_irq, sonic, iosb, kiwi, scc_ready, interrupt_switch, level, powered_off, restart; part card, ram; skip board, rom });
+state!(MacQuadra { cpu, bus });

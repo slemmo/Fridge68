@@ -2,8 +2,9 @@
 
 use crate::gcr::{self, Track};
 use crate::mfm;
+use fridge_cpu::state;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Floppy {
     data: Vec<u8>,
     tags: Vec<u8>,
@@ -184,6 +185,8 @@ impl Floppy {
         }
     }
 }
+
+state!(Floppy { data, tags, sides, format, header, write_protected, modified, tracks, mfm, mfm_tracks, dirty });
 
 #[cfg(test)]
 mod tests {

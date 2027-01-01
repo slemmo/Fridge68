@@ -3,6 +3,7 @@
 //! Everything else keeps its normal speed, so sound, video and the clock stay
 //! right. Drivers count on the speed of the processor while they handle a chip,
 //! so the original speed returns for a moment after each access to one.
+use fridge_cpu::state;
 
 /// `step` for the original speed.
 pub const EXACT: u32 = 1 << 16;
@@ -62,6 +63,8 @@ pub const fn after_via(reg: u8, write: bool) -> u64 {
         AFTER_CHIP
     }
 }
+
+state!(Pace { step, part, exact_until, saved });
 
 #[cfg(test)]
 mod tests {

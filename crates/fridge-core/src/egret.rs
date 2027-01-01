@@ -10,6 +10,7 @@
 use crate::adb::{Adb, Shift};
 use crate::manager::{Helper, Manager, BYTE_TIME, MS};
 use crate::rtc::Rtc;
+use fridge_cpu::state;
 
 /// An unasked packet that the Mac does not take is dropped after this.
 const PATIENCE: u64 = 100 * MS;
@@ -174,6 +175,18 @@ impl Helper for Egret {
         }
     }
 }
+
+state!(
+    enum Doing {
+        Idle,
+        Take,
+        Listen,
+        Work,
+        Give,
+        Offered,
+    }
+);
+state!(Egret { doing, deadline, session_high, lines, command, answer, at, manager });
 
 #[cfg(test)]
 mod tests {

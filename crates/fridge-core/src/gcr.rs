@@ -1,4 +1,5 @@
 //! Apple 3.5-inch GCR: turning sectors into the bits on a track and back.
+use fridge_cpu::state;
 
 pub const SECTOR: usize = 512;
 pub const TAG: usize = 12;
@@ -155,7 +156,7 @@ pub fn encode_track<'a>(
 }
 
 /// Raw bits of one side of one track, a closed loop.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Track {
     words: Vec<u8>,
     pub len: usize,
@@ -260,6 +261,8 @@ fn decode_body(table: &[u8; 256], code: &[u8]) -> Option<Vec<u8>> {
     let want = [k[1] | k[0] << 2 & 0xc0, k[2] | k[0] << 4 & 0xc0, k[3] | k[0] << 6];
     (want == [sums.a as u8, sums.b as u8, sums.c as u8]).then_some(out)
 }
+
+state!(Track { words, len });
 
 #[cfg(test)]
 mod tests {

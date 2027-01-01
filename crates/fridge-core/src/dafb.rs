@@ -6,6 +6,7 @@
 
 use crate::machine::Picture;
 use crate::screen::{Monitor, Screen, MAX_HEIGHT, MAX_WIDTH};
+use fridge_cpu::state;
 
 // Offsets of registers in long words.
 const BASE_HI: usize = 0;
@@ -318,3 +319,12 @@ impl Dafb {
         }
     }
 }
+
+state!(
+    enum Clock {
+        Dp8531,
+        Memc,
+        MemcJr,
+    }
+);
+state!(Dafb { clock_hz, monitor, clock, core, swatch, colors, index, part, control, synth, synth_lines, nibbles, dot_hz, running, line_clocks, lines, first, height, width, bits, row, frame_start, line, due, screen; part vram });

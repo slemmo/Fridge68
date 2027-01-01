@@ -73,7 +73,8 @@ impl Picture<'_> {
     }
 }
 
-pub trait Machine: Send {
+/// Its `State` has all it remembers but the ROM and the contents of hard disks and CDs.
+pub trait Machine: Send + fridge_cpu::state::State {
     fn clock_hz(&self) -> u64;
     /// Clocks since power-on.
     fn now(&self) -> u64;

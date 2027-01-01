@@ -4,6 +4,7 @@
 //! The Mac steers the transceiver with two state lines and trades bytes through
 //! the VIA's shift register. How long the transceiver takes is not published;
 //! the times here are estimates. The interval of the automatic poll is.
+use fridge_cpu::state;
 
 /// 7.8336 MHz clocks.
 const MS: u64 = 7834;
@@ -345,6 +346,35 @@ fn raw_code(v: u8) -> u8 {
         v => v,
     }
 }
+
+state!(Device { address, home, handler, service });
+state!(
+    enum Doing {
+        Nothing,
+        Command,
+        Byte,
+        Poll,
+    }
+);
+state!(Adb {
+    state,
+    doing,
+    deadline,
+    int_high,
+    command,
+    last_talk,
+    pending,
+    reply,
+    at,
+    heard,
+    keyboard,
+    mouse,
+    keys,
+    down,
+    motion,
+    button,
+    button_sent
+});
 
 #[cfg(test)]
 mod tests {

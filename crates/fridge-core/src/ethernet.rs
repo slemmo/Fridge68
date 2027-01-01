@@ -1,6 +1,7 @@
 //! What an Ethernet chip shares with the program around the machine, and what
 //! all such chips do.
 
+use fridge_cpu::state;
 use std::collections::VecDeque;
 
 /// Packets without preamble and checksum.
@@ -41,6 +42,8 @@ pub(crate) fn airtime(size: usize, hz: u64) -> u64 {
 pub(crate) fn checksum(d: &[u8]) -> u32 {
     !d.iter().fold(!0, |c, &b| (0..8).fold(c ^ b as u32, |c, _| c >> 1 ^ if c & 1 != 0 { 0xedb8_8320 } else { 0 }))
 }
+
+state!(Cable { connected, sent, arriving });
 
 #[cfg(test)]
 mod tests {

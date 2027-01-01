@@ -7,6 +7,7 @@
 //! They hold for operands in the cache; bus cycles come on top.
 
 use super::{Bus32, Cpu};
+use crate::state;
 use std::sync::LazyLock;
 
 /// Clocks in the address stage, clocks that the execute stage would wait for it
@@ -395,3 +396,6 @@ impl<const G: u32> Cpu<G> {
         }
     }
 }
+
+state!(Time { address, lead, execute, locked });
+state!(Pipeline { time, starts, ends, late, ready; skip table });

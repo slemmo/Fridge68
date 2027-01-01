@@ -1,5 +1,6 @@
 //! Apple 343-0042 real-time clock with 256 bytes of parameter RAM, on a
 //! three-wire serial bus driven by the VIA.
+use fridge_cpu::state;
 
 #[derive(Clone, Debug)]
 pub struct Rtc {
@@ -25,9 +26,10 @@ enum State {
     Read,
     Done,
 }
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 enum Target {
     Seconds(u8),
+    #[default]
     Test,
     Protect,
     Pram(u8),
@@ -139,6 +141,25 @@ impl Rtc {
         }
     }
 }
+
+state!(Rtc { seconds, pram, write_protect, enabled, clock, data_out, shift, bits, state });
+state!(
+    enum State {
+        Command,
+        Extended(x),
+        Write(x),
+        Read,
+        Done,
+    }
+);
+state!(
+    enum Target {
+        Seconds(x),
+        Test,
+        Protect,
+        Pram(x),
+    }
+);
 
 #[cfg(test)]
 mod tests {

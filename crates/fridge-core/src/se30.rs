@@ -10,6 +10,7 @@ use crate::pace::{self, Pace};
 use crate::rtc::Rtc;
 use crate::scsi::Scsi;
 use crate::via::{self, Effect, Via};
+use fridge_cpu::state;
 use fridge_cpu::{Bus32, BusError, M68030};
 
 pub const CLOCK_HZ: u64 = 15_667_200;
@@ -610,3 +611,6 @@ impl Bus32 for Se30Bus {
         self.via2_changed();
     }
 }
+
+state!(Se30Bus { now, pace, next, due, bank_a, flat, overlay, line, screen, building, frames, video_irq, scc_ready, io, via2, interrupt_switch, level, powered_off; part ram, vram; skip rom });
+state!(MacSe30 { cpu, bus });

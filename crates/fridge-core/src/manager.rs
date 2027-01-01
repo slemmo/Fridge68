@@ -5,6 +5,7 @@
 use crate::adb::{Adb, Shift};
 use crate::rtc::Rtc;
 use crate::video_in::VideoIn;
+use fridge_cpu::state;
 
 /// 7.8336 MHz clocks.
 pub const MS: u64 = 7834;
@@ -22,7 +23,7 @@ const NO_ANSWER: u8 = 2;
 const FROM_POLL: u8 = 0x40;
 
 /// A processor that talks through the shift register of VIA1.
-pub trait Helper: Send {
+pub trait Helper: Send + fridge_cpu::state::State {
     fn new() -> Self
     where
         Self: Sized;
@@ -166,3 +167,5 @@ impl Manager {
         answer
     }
 }
+
+state!(Manager { cuda, polling, next_poll, ticking, tick_due, powered_off, restart; part video });

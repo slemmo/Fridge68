@@ -1,6 +1,7 @@
 //! Macintosh Plus keyboard (M0110A). The Mac sends a command byte through the
 //! VIA shift register, the keyboard answers with one byte.
 
+use fridge_cpu::state;
 use std::collections::VecDeque;
 
 /// CPU clocks per millisecond.
@@ -157,6 +158,16 @@ fn plus_code(v: u8) -> Option<(Prefix, u8)> {
         _ => return Option::None,
     })
 }
+
+state!(
+    enum State {
+        Idle,
+        Receiving,
+        Waiting,
+        Sending(x),
+    }
+);
+state!(Keyboard { state, queue, deadline, down });
 
 #[cfg(test)]
 mod tests {

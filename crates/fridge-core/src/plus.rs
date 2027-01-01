@@ -13,6 +13,7 @@ use crate::rtc::Rtc;
 use crate::scc::Scc;
 use crate::scsi::Scsi;
 use crate::via::{self, Effect, Via};
+use fridge_cpu::state;
 use fridge_cpu::{Bus, BusResult, M68000};
 
 pub const CLOCK_HZ: u64 = 7_833_600;
@@ -667,6 +668,9 @@ impl Bus for PlusBus {
         self.via_changed();
     }
 }
+
+state!(PlusBus { now, pace, next, due, overlay, line, line_start, screen, building, frames, audio, via, scc, iwm, scsi, rtc, keyboard, mouse, quadrature, mouse_button, interrupt_switch; part ram; skip rom });
+state!(MacPlus { cpu, bus });
 
 #[cfg(test)]
 mod tests {

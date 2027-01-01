@@ -29,6 +29,7 @@ use crate::se30::{get, put};
 use crate::sound_in::SoundIn;
 use crate::video_in::Frame;
 use fridge_cpu::dsp3210::{Dsp3210, DspBus};
+use fridge_cpu::state;
 use fridge_cpu::{Bus32, BusError, M68040};
 
 const HZ: u64 = 40_000_000;
@@ -977,3 +978,6 @@ impl Bus32 for AvBus {
         self.reschedule();
     }
 }
+
+state!(AvBus { now, pace, next, due, fields, banks, map, ymca, muni, overlay, io, via2_enabled, civic, scsi96, psc, dsp, mace, floppy, scc_ready, sounds, interrupt_switch, level, restart; part card, ram; skip rom });
+state!(MacAv { cpu, bus });

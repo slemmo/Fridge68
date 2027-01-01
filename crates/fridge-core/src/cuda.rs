@@ -9,6 +9,7 @@
 use crate::adb::{Adb, Shift};
 use crate::manager::{Helper, Manager, BYTE_TIME};
 use crate::rtc::Rtc;
+use fridge_cpu::state;
 
 const BYTEACK: u8 = 0x10;
 const TIP: u8 = 0x20;
@@ -205,6 +206,22 @@ impl Helper for Cuda {
         }
     }
 }
+
+state!(
+    enum Doing {
+        Idle,
+        Take,
+        Listen,
+        Work,
+        Give,
+        Offered,
+        Collide,
+        Sync,
+        Synced,
+        Farewell,
+    }
+);
+state!(Cuda { doing, deadline, quiet, lines, loaded, command, answer, at, again, manager });
 
 #[cfg(test)]
 mod tests {

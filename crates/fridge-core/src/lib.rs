@@ -30,6 +30,7 @@ pub mod plus;
 pub mod psc;
 pub mod quadra;
 pub mod rtc;
+pub mod saved;
 pub mod scc;
 pub mod screen;
 pub mod scsi;
@@ -37,9 +38,9 @@ pub mod scsi96;
 pub mod se;
 pub mod se30;
 pub mod sonic;
+pub mod sound_in;
 pub mod swim;
 pub mod via;
-pub mod sound_in;
 pub mod video_in;
 
 pub use av::MacAv;

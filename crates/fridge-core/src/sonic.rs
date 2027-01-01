@@ -3,6 +3,7 @@
 //! It works through lists in memory by itself.
 
 use crate::ethernet::{airtime, checksum, Cable};
+use fridge_cpu::state;
 
 /// Main memory as the chip sees it.
 pub trait Memory {
@@ -434,6 +435,8 @@ impl Sonic {
         }
     }
 }
+
+state!(Sonic { cable, regs, cam, hz, sent, timeout, arrived, sent_link, starved });
 
 #[cfg(test)]
 mod tests {

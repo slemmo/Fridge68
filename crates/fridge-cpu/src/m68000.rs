@@ -5,6 +5,7 @@
 //! notation in comments: `np` = prefetch, `nr`/`nw` = read/write, `n` = 2 idle
 //! clocks.
 
+use crate::state;
 use crate::{fc, Bus, BusError};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -125,10 +126,7 @@ impl M68000 {
     // ---- state access -------------------------------------------------------
 
     pub fn sr(&self) -> u16 {
-        self.ccr() as u16
-            | (self.imask as u16) << 8
-            | (self.s as u16) << 13
-            | (self.t as u16) << 15
+        self.ccr() as u16 | (self.imask as u16) << 8 | (self.s as u16) << 13 | (self.t as u16) << 15
     }
     pub fn ccr(&self) -> u8 {
         self.c as u8 | (self.v as u8) << 1 | (self.z as u8) << 2 | (self.n as u8) << 3 | (self.x as u8) << 4
@@ -153,16 +151,32 @@ impl M68000 {
         }
     }
     pub fn usp(&self) -> u32 {
-        if self.s { self.other_sp } else { self.a[7] }
+        if self.s {
+            self.other_sp
+        } else {
+            self.a[7]
+        }
     }
     pub fn ssp(&self) -> u32 {
-        if self.s { self.a[7] } else { self.other_sp }
+        if self.s {
+            self.a[7]
+        } else {
+            self.other_sp
+        }
     }
     pub fn set_usp(&mut self, v: u32) {
-        if self.s { self.other_sp = v } else { self.a[7] = v }
+        if self.s {
+            self.other_sp = v
+        } else {
+            self.a[7] = v
+        }
     }
     pub fn set_ssp(&mut self, v: u32) {
-        if self.s { self.a[7] = v } else { self.other_sp = v }
+        if self.s {
+            self.a[7] = v
+        } else {
+            self.other_sp = v
+        }
     }
     /// Address of the instruction about to execute.
     pub fn instruction_address(&self) -> u32 {
@@ -179,11 +193,19 @@ impl M68000 {
 
     #[inline(always)]
     fn fc_data(&self) -> u8 {
-        if self.s { fc::SUPER_DATA } else { fc::USER_DATA }
+        if self.s {
+            fc::SUPER_DATA
+        } else {
+            fc::USER_DATA
+        }
     }
     #[inline(always)]
     fn fc_prog(&self) -> u8 {
-        if self.s { fc::SUPER_PROGRAM } else { fc::USER_PROGRAM }
+        if self.s {
+            fc::SUPER_PROGRAM
+        } else {
+            fc::USER_PROGRAM
+        }
     }
     #[inline(always)]
     fn rd16<T: Bus>(&mut self, bus: &mut T, addr: u32, f: u8) -> R<u32> {
@@ -202,8 +224,13 @@ impl M68000 {
             bus.misaligned(addr & 0xff_ffff, f, true, v as u16);
             return Err(Stop::Fault { addr, fc: f, write: true, vector: 3, ret: self.pc });
         }
-        bus.write16(addr & 0xff_ffff, f, v as u16)
-            .map_err(|_| Stop::Fault { addr, fc: f, write: true, vector: 2, ret: self.pc })
+        bus.write16(addr & 0xff_ffff, f, v as u16).map_err(|_| Stop::Fault {
+            addr,
+            fc: f,
+            write: true,
+            vector: 2,
+            ret: self.pc,
+        })
     }
     #[inline(always)]
     fn rd8<T: Bus>(&mut self, bus: &mut T, addr: u32, f: u8) -> R<u32> {
@@ -214,8 +241,13 @@ impl M68000 {
     }
     #[inline(always)]
     fn wr8<T: Bus>(&mut self, bus: &mut T, addr: u32, f: u8, v: u32) -> R<()> {
-        bus.write8(addr & 0xff_ffff, f, v as u8)
-            .map_err(|_| Stop::Fault { addr, fc: f, write: true, vector: 2, ret: self.pc })
+        bus.write8(addr & 0xff_ffff, f, v as u8).map_err(|_| Stop::Fault {
+            addr,
+            fc: f,
+            write: true,
+            vector: 2,
+            ret: self.pc,
+        })
     }
     #[inline(always)]
     fn rd<T: Bus>(&mut self, bus: &mut T, addr: u32, f: u8, sz: Sz) -> R<u32> {
@@ -299,7 +331,11 @@ impl M68000 {
 
     #[inline(always)]
     fn step_of(reg: usize, sz: Sz) -> u32 {
-        if reg == 7 && sz == B { 2 } else { sz.bytes() }
+        if reg == 7 && sz == B {
+            2
+        } else {
+            sz.bytes()
+        }
     }
     fn index<T: Bus>(&mut self, bus: &mut T, base: u32) -> R<u32> {
         bus.idle(2);
@@ -641,7 +677,11 @@ impl M68000 {
     /// Address of the opcode being executed, before any extension was taken.
     #[inline(always)]
     fn here(&self) -> u32 {
-        if self.stopped { self.pc } else { self.pc.wrapping_sub(4) }
+        if self.stopped {
+            self.pc
+        } else {
+            self.pc.wrapping_sub(4)
+        }
     }
     fn illegal<T: Bus>(&mut self, bus: &mut T, vector: u8) -> R<()> {
         // Instructions that never ran are not traced.
@@ -873,7 +913,11 @@ impl M68000 {
                 1 => sr & (v | if sz == B { 0xff00 } else { 0 }),
                 _ => sr ^ v & if sz == B { 0xff } else { 0xffff },
             };
-            if sz == B { self.set_ccr(r as u8) } else { self.set_sr(r) }
+            if sz == B {
+                self.set_ccr(r as u8)
+            } else {
+                self.set_sr(r)
+            }
             return self.jump(bus, to);
         }
         if !Self::allowed(op, DATA_ALT) {
@@ -956,8 +1000,20 @@ impl M68000 {
             self.np(bus)?;
             bus.idle(match kind {
                 0 => 2,
-                2 => if n < 16 { 4 } else { 6 },
-                _ => if n < 16 { 2 } else { 4 },
+                2 => {
+                    if n < 16 {
+                        4
+                    } else {
+                        6
+                    }
+                }
+                _ => {
+                    if n < 16 {
+                        2
+                    } else {
+                        4
+                    }
+                }
             });
             if kind != 0 {
                 self.d[r] = change(self.d[r], m);
@@ -1035,7 +1091,11 @@ impl M68000 {
                 let ea = self.ea(bus, op, W)?;
                 let v = self.load(bus, ea, W)? as u16;
                 bus.idle(4);
-                if k == 2 { self.set_ccr(v as u8) } else { self.set_sr(v) }
+                if k == 2 {
+                    self.set_ccr(v as u8)
+                } else {
+                    self.set_sr(v)
+                }
                 self.jump(bus, self.pc.wrapping_sub(2))
             }
             4 => match (op >> 6) & 3 {
@@ -1087,9 +1147,13 @@ impl M68000 {
                 }
                 match self.ea(bus, op, B)? {
                     Ea::Mem(addr, f) => {
-                        let v = bus
-                            .tas(addr & 0xff_ffff, f)
-                            .map_err(|_| Stop::Fault { addr, fc: f, write: false, vector: 2, ret: self.pc })?;
+                        let v = bus.tas(addr & 0xff_ffff, f).map_err(|_| Stop::Fault {
+                            addr,
+                            fc: f,
+                            write: false,
+                            vector: 2,
+                            ret: self.pc,
+                        })?;
                         self.logic(B, v as u32);
                     }
                     _ => {
@@ -1197,7 +1261,11 @@ impl M68000 {
             if to_regs {
                 let v = self.rd(bus, a, f, sz)?;
                 let v = if sz == W { v as i16 as u32 } else { v };
-                if i < 8 { self.d[i] = v } else { self.a[i - 8] = v }
+                if i < 8 {
+                    self.d[i] = v
+                } else {
+                    self.a[i - 8] = v
+                }
             } else {
                 let v = if i < 8 { self.d[i] } else { self.a[i - 8] };
                 self.wr_up(bus, a, f, sz, v)?;
@@ -1245,7 +1313,11 @@ impl M68000 {
                 if !self.s {
                     return self.illegal(bus, 8);
                 }
-                if k == 4 { self.other_sp = self.a[r] } else { self.a[r] = self.other_sp }
+                if k == 4 {
+                    self.other_sp = self.a[r]
+                } else {
+                    self.a[r] = self.other_sp
+                }
                 self.np(bus)
             }
             6 => self.line4e7(bus, op),
@@ -1792,3 +1864,26 @@ const ALL: u16 = 0xfff;
 const DATA_ALT: u16 = ALL & !AN & !IMM & !PCREL;
 const MEM_ALT: u16 = DATA_ALT & !1;
 const CONTROL: u16 = 1 << 2 | 1 << 5 | 1 << 6 | 1 << 7 | 1 << 8 | PCREL;
+
+state!(M68000 {
+    d,
+    a,
+    other_sp,
+    pc,
+    ea_pc,
+    ir,
+    irc,
+    c,
+    v,
+    z,
+    n,
+    x,
+    imask,
+    s,
+    t,
+    stopped,
+    halted,
+    trace_pending,
+    nmi_seen,
+    instructions
+});

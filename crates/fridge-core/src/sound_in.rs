@@ -1,5 +1,6 @@
 //! What is plugged into the sound input of a Mac.
 
+use fridge_cpu::state;
 use std::collections::VecDeque;
 
 /// Samples per second that the host delivers.
@@ -47,6 +48,8 @@ impl SoundIn {
         v as i16
     }
 }
+
+state!(SoundIn { connected, samples, flowing, around, part });
 
 #[cfg(test)]
 mod tests {

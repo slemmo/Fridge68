@@ -1,6 +1,7 @@
 //! Zilog 8530 SCC: enough of the asynchronous side for the Mac's drivers, and
 //! the DCD interrupts that carry mouse movement. Nothing is plugged into the
 //! ports; transmitted bytes are collected in `Channel::sent`.
+use fridge_cpu::state;
 
 const RTXC: u64 = 3_672_000;
 const CPU_HZ: u64 = 7_833_600;
@@ -239,6 +240,9 @@ impl Scc {
         c.tx_done_at = Some(now + c.char_clocks());
     }
 }
+
+state!(Channel { wr, dcd, cts, underrun, tx_empty, tx_done_at, tx_pending, ext_pending, latched, rx, sent });
+state!(Scc { ch, pointer, vector, master });
 
 #[cfg(test)]
 mod tests {

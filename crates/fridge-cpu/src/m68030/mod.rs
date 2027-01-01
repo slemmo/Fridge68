@@ -28,6 +28,7 @@ pub use m040::{Mmu040, Mode};
 pub use mmu::Mmu;
 
 use crate::fc;
+use crate::state;
 use crate::BusError;
 
 /// Everything outside the CPU chip, for the processors with a 32-bit bus.
@@ -143,6 +144,11 @@ struct Replay {
     data: bool,
     n: usize,
     log: [u32; LOG],
+}
+impl Default for Replay {
+    fn default() -> Self {
+        Self { token: 0, data: false, n: 0, log: [0; LOG] }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -1001,3 +1007,8 @@ impl<const G: u32> Cpu<G> {
         }
     }
 }
+
+state!(Flags { c, v, z, n, x });
+state!(Replay { token, data, n, log });
+state!(Line { tag, valid, data });
+state!(generic G Cpu<G> { d, a, pc, start, usp, isp, msp, f, imask, s, m, t1, t0, vbr, sfc, dfc, cacr, caar, mmu, m040, fpu, icache, dcache, hold_addr, hold, code_line, code_at, operand, overlap, tail, ends, cold, pipe, undo, undo_n, f_start, log, log_n, replay_n, next_replay, saved, next_token, changed_flow, stopped, halted, nmi_seen, instructions; skip why });

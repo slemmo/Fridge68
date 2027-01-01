@@ -5,6 +5,7 @@
 //! are 1 get set or cleared.
 
 use crate::sound_in::SoundIn;
+use fridge_cpu::state;
 
 /// Sources on level 3.
 const ETHERNET: u8 = 1;
@@ -378,3 +379,8 @@ const AMPLIFIED: [i64; 16] = [
 /// Steps of 1.5 dB down, times 65536.
 const GAIN: [i32; 16] =
     [65536, 55142, 46396, 39037, 32846, 27636, 23253, 19565, 16462, 13851, 11654, 9806, 8250, 6942, 5841, 4915];
+
+state!(Set { addr, count, status });
+state!(Channel { control, active, sets });
+state!(Sound { control, codec, base, size, playing, offset, since, count, out, at });
+state!(Psc { clock_hz, enabled, channels, sound, microphone, sound_frame, dsp, message, missed, tick, due });

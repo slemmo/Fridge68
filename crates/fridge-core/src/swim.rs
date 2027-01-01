@@ -4,6 +4,7 @@
 
 use crate::iwm::Iwm;
 use crate::mfm;
+use fridge_cpu::state;
 
 /// 200 ms, one revolution in MFM mode.
 const REVOLUTION: u64 = 1_566_720;
@@ -294,6 +295,26 @@ impl Swim {
         Some(v)
     }
 }
+
+state!(Swim {
+    iwm,
+    knock,
+    ism,
+    mode,
+    setup,
+    phase_dir,
+    error,
+    param,
+    param_at,
+    fifo,
+    count,
+    crc,
+    last_good,
+    searching,
+    crc_low,
+    was_mark,
+    cell
+});
 
 #[cfg(test)]
 mod tests {

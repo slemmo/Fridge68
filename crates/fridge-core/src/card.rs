@@ -8,6 +8,7 @@
 
 use crate::machine::Picture;
 use crate::se30::{get, put};
+use fridge_cpu::state;
 
 const ROM: &[u8; 0x4000] = include_bytes!("card.bin");
 const VRAM: usize = 0xf0_0000;
@@ -219,6 +220,8 @@ impl Card {
         }
     }
 }
+
+state!(Card { slot, clock_hz, width, height, depth, colors, gamma, index, grays, palette, enabled, pending, dirty, frames, due; part vram });
 
 #[cfg(test)]
 mod tests {

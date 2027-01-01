@@ -2,6 +2,7 @@
 //! track. The disc image holds only the data, 2048 bytes for each sector.
 
 use crate::disk::{Disk, FileDisk};
+use fridge_cpu::state;
 use std::io::{Read, Seek, SeekFrom};
 
 /// Open a disc image: the data alone, or raw sectors of 2352 bytes (.bin), of
@@ -311,6 +312,8 @@ impl Cdrom {
         Some(d)
     }
 }
+
+state!(Cdrom { block, sense, news, locked, ejected; skip disc });
 
 #[cfg(test)]
 mod tests {

@@ -13,6 +13,7 @@ use crate::plus::{CLOCK_HZ, FRAME, HEIGHT, LINE, LINES, WIDTH};
 use crate::rtc::Rtc;
 use crate::scsi::Scsi;
 use crate::via;
+use fridge_cpu::state;
 use fridge_cpu::{Bus, BusResult, M68000};
 
 /// Part of a scan line in which the picture is fetched.
@@ -436,3 +437,6 @@ impl Bus for SeBus {
         self.reschedule();
     }
 }
+
+state!(SeBus { now, pace, next, due, overlay, line, line_start, screen, building, frames, io, pins_a, level, interrupt_switch; part ram; skip rom });
+state!(MacSe { cpu, bus });

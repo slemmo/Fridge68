@@ -5,6 +5,7 @@
 //! about collisions, because the cable never has any.
 
 use crate::ethernet::{airtime, checksum, Cable};
+use fridge_cpu::state;
 use std::collections::VecDeque;
 
 // Registers.
@@ -217,6 +218,8 @@ impl Mace {
         }
     }
 }
+
+state!(Mace { hz, regs, physical, logical, index, sending, waiting, cable, arrived });
 
 #[cfg(test)]
 mod tests {

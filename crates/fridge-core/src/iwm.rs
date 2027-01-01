@@ -5,6 +5,7 @@
 
 use crate::floppy::Floppy;
 use crate::gcr::BIT_CLOCKS;
+use fridge_cpu::state;
 
 const MS: u64 = 7834;
 /// Time for one step of an 800K drive. The exact figure is not published. The
@@ -329,3 +330,6 @@ impl Iwm {
         self.catch_up(sel, now);
     }
 }
+
+state!(Drive { disk, connected, superdrive, mfm, track, outward, motor, ready_at, step_done_at, switched, ejected });
+state!(Iwm { lines, mode, drives, other_internal, synced, shift, data, write_buffer, write_until, underrun });

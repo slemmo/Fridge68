@@ -3,6 +3,7 @@
 use super::Abort;
 use super::{Bus32, Cpu, Ea, Why, R};
 use crate::fc;
+use crate::state;
 
 const ATC: usize = 512;
 
@@ -525,3 +526,6 @@ impl<const G: u32> Cpu<G> {
         (w.status & (psr::BUS | psr::LIMIT | psr::INVALID) == 0).then_some(w.phys)
     }
 }
+
+state!(Entry { key, page, protected, modified, inhibit });
+state!(Mmu { tc, crp, srp, tt, psr, on, shift, atc });

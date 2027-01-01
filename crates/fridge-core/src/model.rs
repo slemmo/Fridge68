@@ -62,7 +62,7 @@ impl Model {
         }
         Ok((model, name))
     }
-    fn rom_size(self) -> usize {
+    pub(crate) fn rom_size(self) -> usize {
         match self {
             Self::Plus => 0x2_0000,
             Self::Se | Self::SeFdhd | Self::Se30 => 0x4_0000,

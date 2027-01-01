@@ -6,6 +6,7 @@ use fridge_core::disk::{Disk, FileDisk};
 use fridge_core::floppy::Floppy;
 use fridge_core::folder::{self, FolderDisk};
 use fridge_core::machine::{Machine, Picture};
+use fridge_core::saved;
 use fridge_core::screen::Monitor;
 use fridge_core::sound_in;
 use fridge_core::video_in::test_picture;
@@ -49,6 +50,8 @@ IIci or Quadra 605, 700, 800 or 840AV.
                       profile=SECONDS,NAME (how often each instruction runs
                       and its clocks, as a text file), poke=ADDR,BYTES (both
                       hexadecimal)
+                      save=NAME (a saved state, NAME.state)
+  --load FILE         go on from a saved state, made with the same options
   --interactive       after --seconds, take actions from standard input, one on
                       a line, until it ends
   --state             print the machine state at the end
@@ -77,6 +80,7 @@ fn main() {
     let (mut interactive, mut network, mut card, mut test_video, mut test_sound) = (false, false, false, false, false);
     let mut monitor = Monitor::default();
     let mut fpu = None;
+    let mut load_state = None;
     let (mut write, mut state, mut trace, mut wav) = (false, false, 0usize, None);
     let mut peeks = vec![];
     let mut accelerate = 1.0f64;
@@ -122,6 +126,7 @@ fn main() {
                 let mut n = v.split(',').map(|h| usize::from_str_radix(h, 16).unwrap_or_else(|_| fail("bad --peek")));
                 peeks.push((n.next().unwrap_or(0), n.next().unwrap_or(16)));
             }
+            "--load" => load_state = Some(val()),
             "--trace" => trace = val().parse().unwrap_or_else(|_| fail("bad --trace")),
             "--traps" => traps = val().parse().unwrap_or_else(|_| fail("bad --traps")),
             "--help" | "-h" => return print!("{USAGE}"),
@@ -130,6 +135,7 @@ fn main() {
     }
     let rom = load(&rom.unwrap_or_else(|| fail(USAGE)));
     let ram = (ram * 1048576.0) as usize;
+    ROM.set(rom.first_chunk().map_or(0, |b| u32::from_be_bytes(*b)));
     let (model, _) = Model::of_rom(&rom).unwrap_or_else(|e| fail(e));
     let mut mac = model.build(rom, ram).unwrap_or_else(|e| fail(e));
     let mac = &mut *mac;
@@ -178,6 +184,13 @@ fn main() {
     if network {
         mac.ethernet().unwrap_or_else(|| fail("this Mac has no Ethernet port")).connected = true;
         NETWORK.set(Some(fridge_net::Router::new()));
+    }
+
+    if let Some(f) = load_state {
+        let bytes = load(&f);
+        let done = saved::open(&bytes).and_then(|s| s.load(mac, ROM.get()));
+        done.unwrap_or_else(|e| fail(format!("{f}: {e}")));
+        mac.set_pace((fridge_core::pace::EXACT as f64 / accelerate) as u32);
     }
 
     actions.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -289,6 +302,7 @@ fn save_floppy(f: &str, mut d: Floppy) {
 }
 
 thread_local! {
+    static ROM: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     static NETWORK: std::cell::RefCell<Option<fridge_net::Router>> = const { std::cell::RefCell::new(None) };
     static TEST_VIDEO: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -411,6 +425,11 @@ fn perform(mac: &mut dyn Machine, act: &str, out: &Path, write: bool) {
                 seen.iter().map(|(a, (op, n, clocks))| format!("{a:08x} {op:04x} {n} {clocks}\n")).collect();
             let p = out.join(format!("{file}.txt"));
             std::fs::write(&p, text).unwrap_or_else(|e| fail(format!("{}: {e}", p.display())));
+        }
+        "save" => {
+            let p = out.join(format!("{arg}.state"));
+            let s = saved::save(mac, ROM.get(), &[]);
+            std::fs::write(&p, s).unwrap_or_else(|e| fail(format!("{}: {e}", p.display())));
         }
         "down" | "up" => mac.set_button(name == "down"),
         "click" => {

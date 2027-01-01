@@ -14,6 +14,7 @@ use crate::pace::{self, Pace};
 use crate::rtc::Rtc;
 use crate::scsi::Scsi;
 use crate::se30::{get, put};
+use fridge_cpu::state;
 use fridge_cpu::{Bus32, BusError, M68030};
 
 /// What the two Macs do differently.
@@ -786,3 +787,8 @@ impl Bus32 for IiciBus {
         self.reschedule();
     }
 }
+
+state!(Rbv { control, expansion, monitor, test, slot_enable, enable, flags, blanking, slots, sense });
+state!(Vdac { colors, index, part, next, mask });
+state!(IiciBus { now, pace, next, due, bank_a, overlay, frame_start, line_start, line, fetch_rate, screen, building, depth, palette, frames, scc_ready, io, rbv, vdac, interrupt_switch, level, powered_off, restart; part card, ram; skip board, rom });
+state!(MacIici { cpu, bus });

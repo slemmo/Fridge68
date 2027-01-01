@@ -9,6 +9,7 @@
 
 use crate::gcr;
 use crate::iwm::Drive;
+use fridge_cpu::state;
 
 const MS: u64 = 7834;
 const MOTOR_START: u64 = 400 * MS;
@@ -457,6 +458,41 @@ impl NewAge {
         }
     }
 }
+
+state!(
+    enum Phase {
+        Command,
+        Execution,
+        Result,
+    }
+);
+state!(
+    enum Work {
+        Nothing,
+        Drive(x),
+        ReadId,
+        Read,
+        Write,
+        Format,
+        Fail(x, y),
+    }
+);
+state!(NewAge {
+    phase,
+    bytes,
+    results,
+    work,
+    irq,
+    pending,
+    seeking,
+    enabled,
+    cylinder,
+    seen,
+    sector,
+    late_at,
+    work_due,
+    poll_due
+});
 
 #[cfg(test)]
 mod tests {

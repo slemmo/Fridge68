@@ -3,6 +3,7 @@
 use super::exec::{allowed, ALL, CONTROL_ALT, COPROCESSOR};
 use super::{pipeline, Abort, Bus32, Cpu, Ea, Why, FREE, R};
 use crate::float80::{self as f, compare, Ctx, Mode, Prec, X};
+use crate::state;
 use std::cmp::Ordering;
 
 const N: u32 = 1 << 27;
@@ -987,3 +988,6 @@ impl<const G: u32> Cpu<G> {
         Ok(())
     }
 }
+
+state!(Fpu { present, leave_to_software, fp, fpcr, fpsr, fpiar, null, pending, busy, target, unit });
+state!(Unit { convert, execute, finish, known });

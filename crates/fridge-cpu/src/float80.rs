@@ -1,6 +1,7 @@
 //! 80-bit extended arithmetic with the rounding, special values and status
 //! bits of the 68881 and 68882.
 
+use crate::state;
 use std::cmp::Ordering;
 
 /// The register image: sign and exponent, then the mantissa with its explicit
@@ -285,7 +286,11 @@ impl Ctx {
         }
     }
     pub fn sub(&mut self, d: X, s: X) -> X {
-        if s.is_nan() { self.add(d, s) } else { self.add(d, s.neg()) }
+        if s.is_nan() {
+            self.add(d, s)
+        } else {
+            self.add(d, s.neg())
+        }
     }
     pub fn mul(&mut self, d: X, s: X) -> X {
         if let Some(v) = self.nans(d, s) {
@@ -477,7 +482,11 @@ impl Ctx {
         }
         let e = r.exp() as i32 - 0x3f80;
         let m = (r.m >> 40) as u32;
-        if e > 0 { s | (e as u32) << 23 | m & 0x7f_ffff } else { s | m >> (1 - e) }
+        if e > 0 {
+            s | (e as u32) << 23 | m & 0x7f_ffff
+        } else {
+            s | m >> (1 - e)
+        }
     }
     pub fn to_f64_bits(&mut self, v: X) -> u64 {
         let s = (v.sign() as u64) << 63;
@@ -495,7 +504,11 @@ impl Ctx {
         }
         let e = r.exp() as i32 - 0x3c00;
         let m = r.m >> 11;
-        if e > 0 { s | (e as u64) << 52 | m & 0xf_ffff_ffff_ffff } else { s | m >> (1 - e) }
+        if e > 0 {
+            s | (e as u64) << 52 | m & 0xf_ffff_ffff_ffff
+        } else {
+            s | m >> (1 - e)
+        }
     }
     /// To a signed integer of `bytes` bytes.
     pub fn to_int(&mut self, v: X, bytes: u32) -> u32 {
@@ -520,7 +533,11 @@ impl Ctx {
             }
         }
         self.exc |= OPERR;
-        if v.sign() { min } else { max }
+        if v.sign() {
+            min
+        } else {
+            max
+        }
     }
 }
 
@@ -530,7 +547,11 @@ pub fn compare(d: X, s: X) -> Ordering {
             return (0, 0, 0);
         }
         let (e, m) = if v.is_inf() { (1 << 20, 0) } else { (v.num().e as i64, v.num().m) };
-        if v.sign() { (-1, -e, !m) } else { (1, e, m) }
+        if v.sign() {
+            (-1, -e, !m)
+        } else {
+            (1, e, m)
+        }
     };
     key(d).cmp(&key(s))
 }
@@ -593,3 +614,5 @@ fn int_num(n: Num, mode: Mode) -> (Option<Num>, bool) {
     let (m, carry, exact) = round_bits(n.s, n.m, whole as u32, mode);
     (Some(Num { s: n.s, e: n.e + carry as i32, m }), exact)
 }
+
+state!(X { se, m });

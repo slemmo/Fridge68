@@ -6,6 +6,7 @@
 
 use crate::io::HZ;
 use crate::scsi::Scsi;
+use fridge_cpu::state;
 use std::collections::VecDeque;
 
 // Interrupt register.
@@ -364,3 +365,31 @@ impl Scsi96 {
         }
     }
 }
+
+state!(
+    enum Dma {
+        Off,
+        Select(x),
+        Transfer(x),
+    }
+);
+state!(Scsi96 {
+    clock_hz,
+    count,
+    left,
+    terminal,
+    fifo,
+    command,
+    target,
+    timeout,
+    clock_factor,
+    config,
+    causes,
+    step,
+    irq,
+    locked,
+    dma,
+    coming,
+    due,
+    emptied
+});

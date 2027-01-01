@@ -14,6 +14,7 @@
 //! Left out: serial port and its DMA, which the 840AV does not connect, and
 //! little-endian memory.
 
+use crate::state;
 use crate::{BusError, BusResult};
 use std::collections::VecDeque;
 
@@ -205,9 +206,7 @@ enum Level {
     #[default]
     Base,
     Interrupt,
-    Error {
-        maskable: bool,
-    },
+    Error(bool),
     Dead,
 }
 
@@ -531,12 +530,12 @@ impl Dsp3210 {
     fn error(&mut self, vector: u32, at: u32) {
         let maskable = (4..8).contains(&vector);
         match self.level {
-            Level::Error { .. } if maskable => return,
-            Level::Error { maskable: false } => {
+            Level::Error(_) if maskable => return,
+            Level::Error(false) => {
                 self.level = Level::Dead;
                 return;
             }
-            _ => self.level = Level::Error { maskable },
+            _ => self.level = Level::Error(maskable),
         }
         self.repeat.active = false;
         self.replay = None;
@@ -1108,6 +1107,47 @@ fn to_ieee(v: Acc) -> u32 {
         _ => sign << 31 | (e as u32) << 23 | f,
     }
 }
+
+state!(Acc { m, e });
+state!(Pipe { time, accs, flags, stores });
+state!(Loop { first, last, again, active, locked });
+state!(Shadow { a, ps, dauc, ctr, repeat, pipe, word, at });
+state!(
+    enum Level {
+        Base,
+        Interrupt,
+        Error(x),
+        Dead,
+    }
+);
+state!(Dsp3210 {
+    r,
+    pc,
+    next,
+    a,
+    ps,
+    emr,
+    pcw,
+    dauc,
+    ctr,
+    repeat,
+    pipe,
+    level,
+    shadow,
+    replay,
+    waiting,
+    hold,
+    requests,
+    chip,
+    cycles,
+    timer_end,
+    timer,
+    line_low_until,
+    outputs,
+    rang,
+    in_reset,
+    count
+});
 
 #[cfg(test)]
 mod tests {

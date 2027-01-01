@@ -4,6 +4,7 @@
 
 use crate::cdrom::{Answer, Cdrom};
 use crate::disk::Disk;
+use fridge_cpu::state;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Phase {
@@ -520,6 +521,21 @@ fn mode_sense(blocks: u32, read_only: bool, page: u8, no_descriptor: bool) -> Op
     d[0] = (d.len() - 1) as u8;
     Some(d)
 }
+
+state!(
+    enum Phase {
+        Free,
+        Selected,
+        Command,
+        DataIn,
+        DataOut,
+        Status,
+        MessageIn,
+        MessageOut,
+    }
+);
+state!(Target { sense, asc; skip disk });
+state!(Scsi { odr, icr, mr, tcr, irq, dma_started, sent, phase, target, req, cmd, buf, pos, status, more_messages, activity; part targets, cdroms });
 
 #[cfg(test)]
 mod tests {

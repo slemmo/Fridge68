@@ -1,4 +1,5 @@
 //! Apple Sound Chip: two FIFOs or four wavetable voices, 8 bits each.
+use fridge_cpu::state;
 
 const HALF: usize = 512;
 const FULL: usize = 1024;
@@ -148,6 +149,9 @@ impl Asc {
         ((level[0] + level[1]) * (self.volume >> 5) as i32 * 64 / 7) as i16
     }
 }
+
+state!(Fifo { data, level });
+state!(Asc { fifo, mode, control, fifo_control, status, volume, rate, voices, irq; part ram });
 
 #[cfg(test)]
 mod tests {

@@ -7,6 +7,7 @@
 
 use super::{Abort, Bus32, Cpu, Fault, Replay, Why, R};
 use crate::fc;
+use crate::state;
 
 /// How a page may be cached.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -141,7 +142,9 @@ impl Mmu040 {
     fn transparent(&self, addr: u32, s: bool, fetch: bool) -> Option<u32> {
         let pair = if fetch { [self.tt[0], self.tt[1]] } else { [self.tt[2], self.tt[3]] };
         pair.into_iter().find(|tt| {
-            tt & 0x8000 != 0 && (addr ^ tt) >> 24 & !(tt >> 16) & 0xff == 0 && (tt & 0x4000 != 0 || (tt & 0x2000 != 0) == s)
+            tt & 0x8000 != 0
+                && (addr ^ tt) >> 24 & !(tt >> 16) & 0xff == 0
+                && (tt & 0x4000 != 0 || (tt & 0x2000 != 0) == s)
         })
     }
 }
@@ -167,7 +170,14 @@ impl<const G: u32> Cpu<G> {
     // ---- translation --------------------------------------------------------------------
 
     #[inline(always)]
-    fn translate4<B: Bus32>(&mut self, bus: &mut B, a: u32, s: bool, fetch: bool, write: bool) -> Result<(u32, Mode), ()> {
+    fn translate4<B: Bus32>(
+        &mut self,
+        bus: &mut B,
+        a: u32,
+        s: bool,
+        fetch: bool,
+        write: bool,
+    ) -> Result<(u32, Mode), ()> {
         if !self.m040.on {
             return Ok((a, Mode::WriteThrough));
         }
@@ -179,7 +189,14 @@ impl<const G: u32> Cpu<G> {
         self.translate_slowly4(bus, a, s, fetch, write)
     }
     #[cold]
-    fn translate_slowly4<B: Bus32>(&mut self, bus: &mut B, a: u32, s: bool, fetch: bool, write: bool) -> Result<(u32, Mode), ()> {
+    fn translate_slowly4<B: Bus32>(
+        &mut self,
+        bus: &mut B,
+        a: u32,
+        s: bool,
+        fetch: bool,
+        write: bool,
+    ) -> Result<(u32, Mode), ()> {
         let (i, key) = self.m040.slot(a, s, fetch);
         let low = (1 << self.m040.shift) - 1;
         let page = a & !low;
@@ -202,14 +219,25 @@ impl<const G: u32> Cpu<G> {
             }
         };
         self.m040.atc[i] = e;
-        if write && !e.writable { Err(()) } else { Ok((e.page | a & low, e.mode)) }
+        if write && !e.writable {
+            Err(())
+        } else {
+            Ok((e.page | a & low, e.mode))
+        }
     }
     /// Search the three levels of tables. The result is what PTEST reports:
     /// page address and status bits. With `update`, mark what was used.
     fn walk4<B: Bus32>(&mut self, bus: &mut B, a: u32, s: bool, write: bool, update: bool) -> u32 {
         self.search4(bus, a, s, write, update).unwrap_or(sr::BUS)
     }
-    fn search4<B: Bus32>(&mut self, bus: &mut B, a: u32, s: bool, write: bool, update: bool) -> Result<u32, crate::BusError> {
+    fn search4<B: Bus32>(
+        &mut self,
+        bus: &mut B,
+        a: u32,
+        s: bool,
+        write: bool,
+        update: bool,
+    ) -> Result<u32, crate::BusError> {
         const F: u8 = fc::SUPER_DATA;
         let mut protected = 0;
         let mut at = self.m040.root[s as usize] | a >> 25 << 2;
@@ -303,7 +331,11 @@ impl<const G: u32> Cpu<G> {
         if mode != Mode::Serialized {
             self.overlap = (bus.now() - before) as u32;
         }
-        if done.is_err() { self.fault(Fault { atc: false, ..bad }) } else { Ok(()) }
+        if done.is_err() {
+            self.fault(Fault { atc: false, ..bad })
+        } else {
+            Ok(())
+        }
     }
     #[inline(always)]
     pub(super) fn refill4<B: Bus32>(&mut self, bus: &mut B, a: u32) -> R<()> {
@@ -432,7 +464,11 @@ impl<const G: u32> Cpu<G> {
         }
     }
     fn need_supervisor(&mut self) -> R<()> {
-        if self.s { Ok(()) } else { self.trap(Why::Before(8)) }
+        if self.s {
+            Ok(())
+        } else {
+            self.trap(Why::Before(8))
+        }
     }
     fn move16<B: Bus32>(&mut self, bus: &mut B, op: u32) -> R<()> {
         let r = op as usize & 7;
@@ -445,7 +481,11 @@ impl<const G: u32> Cpu<G> {
             (self.a[r], self.a[other], Some(other))
         } else {
             let l = self.fetch32(bus)?;
-            if op & 8 == 0 { (self.a[r], l, None) } else { (l, self.a[r], None) }
+            if op & 8 == 0 {
+                (self.a[r], l, None)
+            } else {
+                (l, self.a[r], None)
+            }
         };
         let (from, to) = (from & !15, to & !15);
         let f = self.fcd();
@@ -453,7 +493,8 @@ impl<const G: u32> Cpu<G> {
         for (i, v) in line.iter_mut().enumerate() {
             *v = self.rd(bus, from + 4 * i as u32, f, 4)?;
         }
-        let bad = Fault { addr: to, fc: f, size: 4, write: true, locked: false, fetch: false, atc: true, data: line[0] };
+        let bad =
+            Fault { addr: to, fc: f, size: 4, write: true, locked: false, fetch: false, atc: true, data: line[0] };
         let Ok((p, _)) = self.translate4(bus, to, self.s, false, true) else { return self.fault(bad) };
         if bus.cacheable(p) {
             bus.line_burst(p, true);
@@ -476,3 +517,15 @@ impl<const G: u32> Cpu<G> {
         Ok(())
     }
 }
+
+state!(
+    enum Mode {
+        WriteThrough,
+        CopyBack,
+        Serialized,
+        Uncached,
+    }
+);
+state!(Cache { tags, dirty, next });
+state!(Entry { key, page, mode, writable, global });
+state!(Mmu040 { tc, tt, status, root, on, shift, atc, data, code });

@@ -7,6 +7,7 @@
 use crate::machine::{rgb555, Picture};
 use crate::screen::{Monitor, Screen, MAX_HEIGHT, MAX_WIDTH};
 use crate::video_in::{rgb, Format, VideoIn};
+use fridge_cpu::state;
 
 const PENDING: usize = 0x000;
 const ENABLE: usize = 0x004;
@@ -374,3 +375,6 @@ impl Civic {
         }
     }
 }
+
+state!(Window { left, right, top, bottom, format, signed });
+state!(Civic { clock_hz, monitor, bits, ntsc, synth, colors, index, part, control, line_clocks, lines, first, drawn, height, width, depth, unit, row, frame_start, line, due, screen, captured, layer; part vram });

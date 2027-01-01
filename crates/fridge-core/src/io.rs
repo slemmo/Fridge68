@@ -12,6 +12,7 @@ use crate::scc::Scc;
 use crate::scsi::Scsi;
 use crate::swim::Swim;
 use crate::via::{self, Effect, Via};
+use fridge_cpu::state;
 
 pub const HZ: u64 = 7_833_600;
 /// Clocks per tick of the VIA timers.
@@ -278,3 +279,5 @@ impl Io {
         }
     }
 }
+
+state!(Io { via1, adb, scc, swim, scsi, asc, easc_line, rtc, audio, edges, scsi_lines, due; part easc, helper });

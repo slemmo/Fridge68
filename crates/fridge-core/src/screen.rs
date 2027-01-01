@@ -1,6 +1,7 @@
 //! A picture that is drawn line by line while the last one is on show.
 
 use crate::machine::Picture;
+use fridge_cpu::state;
 
 pub const MAX_WIDTH: usize = 1280;
 pub const MAX_HEIGHT: usize = 1024;
@@ -139,6 +140,21 @@ impl Screen {
         }
     }
 }
+
+state!(
+    enum Monitor {
+        MultipleScan,
+        Rgb13,
+        Rgb12,
+        Rgb16,
+        Rgb19,
+        Rgb21,
+        Portrait,
+        None,
+    }
+);
+state!(Page { pixels, width, height, depth, row, palette });
+state!(Screen { shown, building, frames });
 
 #[cfg(test)]
 mod tests {

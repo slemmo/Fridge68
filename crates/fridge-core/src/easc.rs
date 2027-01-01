@@ -2,6 +2,7 @@
 //! rates, played at 44.1 kHz. There are no wavetable voices, and interrupts
 //! follow the fill of the FIFOs instead of being held.
 
+use fridge_cpu::state;
 use std::collections::VecDeque;
 
 const HALF: usize = 512;
@@ -135,6 +136,9 @@ impl Easc {
         (sum / n.max(1) * volume / 7).clamp(-32768, 32767) as i16
     }
 }
+
+state!(Channel { data, regs, level, before, phase });
+state!(Easc { version, channels, running, regs, clock });
 
 #[cfg(test)]
 mod tests {

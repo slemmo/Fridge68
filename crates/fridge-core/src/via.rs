@@ -1,4 +1,5 @@
 //! 6522 VIA. Time is in E clocks (783.36 kHz, one per 10 CPU clocks).
+use fridge_cpu::state;
 
 pub const IRQ_CA2: u8 = 1 << 0;
 pub const IRQ_CA1: u8 = 1 << 1;
@@ -158,7 +159,11 @@ impl Via {
         }
     }
     fn t2_count(&self, tick: u64) -> u16 {
-        if self.acr & 0x20 != 0 { self.t2_pulses } else { self.t2.read(tick) }
+        if self.acr & 0x20 != 0 {
+            self.t2_pulses
+        } else {
+            self.t2.read(tick)
+        }
     }
 
     pub fn read(&mut self, reg: u8, tick: u64, pins_a: u8, pins_b: u8) -> u8 {
@@ -265,12 +270,40 @@ impl Via {
     }
     /// CA2/CB2 flags survive a port access in the "independent" input modes.
     fn handshake_ca2(&self) -> u8 {
-        if self.pcr >> 1 & 5 == 1 { 0 } else { IRQ_CA2 }
+        if self.pcr >> 1 & 5 == 1 {
+            0
+        } else {
+            IRQ_CA2
+        }
     }
     fn handshake_cb2(&self) -> u8 {
-        if self.pcr >> 5 & 5 == 1 { 0 } else { IRQ_CB2 }
+        if self.pcr >> 5 & 5 == 1 {
+            0
+        } else {
+            IRQ_CB2
+        }
     }
 }
+
+state!(Timer { start, value, fires });
+state!(Via {
+    ora,
+    orb,
+    ddra,
+    ddrb,
+    t1,
+    t1_latch,
+    t1_pb7,
+    t2,
+    t2_latch_lo,
+    t2_pulses,
+    t2_pulse_armed,
+    sr,
+    acr,
+    pcr,
+    ifr,
+    ier
+});
 
 #[cfg(test)]
 mod tests {

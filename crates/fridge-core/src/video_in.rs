@@ -1,6 +1,7 @@
 //! Video from outside, as the 840AV takes it in: a decoder (Philips SAA7191)
 //! and a scaler (SAA7186), both set up over the two-wire bus of Cuda, which
 //! write one field after the other into the second half of the video memory.
+use fridge_cpu::state;
 
 /// Addresses on the two-wire bus. The lowest bit is set to read.
 pub const DECODER: u8 = 0x8a;
@@ -309,6 +310,16 @@ pub fn test_picture(n: u64) -> Frame {
         .collect();
     Frame { width, height, pixels }
 }
+
+state!(Frame { width, height, pixels });
+state!(
+    enum Format {
+        Rgb,
+        Yuv,
+        Grey,
+    }
+);
+state!(VideoIn { decoder, scaler, frame, odd, format, signed });
 
 #[cfg(test)]
 mod tests {
