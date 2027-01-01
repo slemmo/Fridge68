@@ -6,6 +6,10 @@ speed or as fast as the host allows. This is early work: so far it emulates the
 Mac Plus, SE, SE FDHD, Classic, II, SE/30, IIsi and IIci, and the
 Quadra 605, 700, 800 and 840AV with Mac OS 8.1.
 
+Builds for Apple silicon Macs are under
+[Releases](https://github.com/slemmo/Fridge68/releases). You need your own ROM and
+system disks: none are included, and please don't ask for or post them here.
+
 ## Disk images
 
 - Floppies: 400K, 800K, 720K and 1.44 MB, raw or DiskCopy 4.2. An HFS volume that
@@ -138,3 +142,18 @@ be installed in the Mac. It is an HFS disk made up from the folder:
     scripts/c-interface-test.sh plus.rom system-floppy.img hard-disk.img
 
 The last four need a ROM or Apple disks, so they do not run in CI.
+
+## Licence
+
+Copyright (C) 2026-2027 slemmo. Fridge68 is free software under the
+[GNU General Public License, version 3](LICENSE), without any warranty.
+
+The code is our own, written from Apple's and Motorola's documents and by watching
+what ROMs do. The hardware notes of [granny-smith](https://github.com/pappadf/granny-smith)
+and [Snow](https://github.com/twvd/snow) helped with facts. The processors are tested
+against [SingleStepTests](https://github.com/SingleStepTests/m68000) and
+[m68k-test](https://github.com/pappadf/m68k-test), which are downloaded for the tests and
+are not part of this repository.
+
+Macintosh, Mac OS and Quadra are trademarks of Apple Inc., which has nothing to do with
+this project.

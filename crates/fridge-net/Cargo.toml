@@ -3,4 +3,6 @@ name = "fridge-net"
 description = "A small router that connects an emulated Ethernet port to the network of the host"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+repository.workspace = true
 publish.workspace = true

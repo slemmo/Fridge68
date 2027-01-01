@@ -1,6 +1,5 @@
 name: CI
-# Started by hand only: tests run on our own machines while the repository is
-# private, because hosted runners use up a limited monthly allowance.
+# Started by hand only: the tests usually run on our own machines.
 on:
   workflow_dispatch:
 permissions:

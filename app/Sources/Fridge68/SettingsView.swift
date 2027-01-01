@@ -213,6 +213,7 @@ private struct AboutPage: View {
             Text("Fridge68").font(.largeTitle.bold())
             Text("A 68k Macintosh emulator, written from scratch.")
             Note("This version emulates Macs from the Plus to the Quadra 840AV. You need your own ROM and system disks.")
+            Note("Free software under the GNU General Public License, version 3, without any warranty.")
             Link("github.com/slemmo/Fridge68", destination: URL(string: "https://github.com/slemmo/Fridge68")!)
         }
     }
