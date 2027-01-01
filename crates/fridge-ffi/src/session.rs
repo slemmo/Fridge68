@@ -744,7 +744,8 @@ impl Worker {
 
     fn publish(&mut self) {
         let mut f = lock(&self.shared.frame);
-        if f.number != self.mac.frames() && self.mac.picture_changed() {
+        // A saved state starts with a picture that has not changed, but is new here.
+        if f.number != self.mac.frames() && (self.mac.picture_changed() || f.width == 0) {
             let p = self.mac.picture();
             f.number = self.mac.frames();
             (f.width, f.height, f.depth, f.row_bytes) = (p.width, p.height, p.depth, p.row_bytes);
@@ -955,6 +956,7 @@ mod tests {
             rom,
             ram_kb: model.ram_sizes()[0] as usize,
             hard_disks: vec![(0, hd.clone(), false), (1, folder, false)],
+            card: std::env::var("FRIDGE_CARD").is_ok(),
             clock: 3_000_000_000,
             ..Default::default()
         };
