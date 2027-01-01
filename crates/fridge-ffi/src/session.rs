@@ -1,5 +1,6 @@
 //! A machine running on its own thread, paced to real time.
 
+use crate::states;
 use fridge_core::cdrom::{self, Cdrom};
 use fridge_core::disk::{Disk, FileDisk};
 use fridge_core::floppy::Floppy;
@@ -7,7 +8,8 @@ use fridge_core::folder::{self, FolderDisk};
 use fridge_core::machine::Picture;
 use fridge_core::screen::Monitor;
 use fridge_core::video_in::{test_picture, Frame as VideoFrame};
-use fridge_core::{pace, Machine, Model};
+use fridge_core::{pace, saved, Machine, Model};
+use fridge_cpu::state::Reader;
 use fridge_net::Router;
 use std::collections::VecDeque;
 use std::ffi::{c_char, CString};
@@ -27,6 +29,10 @@ const MOST_ACCELERATION: f64 = 256.0;
 /// Seconds that an ejected CD stays in the open drive. A Mac that restarts to
 /// change its settings ejects the disc it is starting from, and needs it again.
 const CD_WAITS: u64 = 10;
+/// Emulated seconds of silence and a black screen before the host hurries through
+/// the memory test, and when it gives up.
+const TEST_AFTER: u64 = 2;
+const TEST_MOST: u64 = 240;
 /// The largest picture of any Mac here.
 pub use fridge_core::card::{MAX_HEIGHT, MAX_WIDTH};
 
@@ -56,6 +62,11 @@ pub struct Config {
     pub clock: u32,
     /// Without this, what the Mac deletes from a folder is gone for good.
     pub trash: Option<TrashFn>,
+    /// Let the memory test at power-on, with its black screen, take all of its
+    /// own time. For the Mac it does in any case.
+    pub full_test: bool,
+    /// Go on from this saved state. Everything else has to be as it was then.
+    pub state: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -100,6 +111,12 @@ pub enum Command {
     SoundIn(Option<Vec<i16>>),
     /// A moving test picture for the video input.
     TestVideo,
+    /// Save a state as this folder, with the app's own notes in it.
+    SaveState {
+        path: PathBuf,
+        settings: Vec<u8>,
+        done: Sender<Result<(), String>>,
+    },
     Quit,
 }
 
@@ -128,6 +145,8 @@ pub struct Status {
     pub cd_waiting: u8,
     /// How many times as fast as the original the processor runs.
     pub acceleration: f32,
+    /// The Mac has shown nothing since it was switched on.
+    pub testing: u8,
 }
 
 #[derive(Default)]
@@ -175,6 +194,7 @@ impl Session {
     pub fn start(config: Config) -> Result<Self, String> {
         let rom = read(&config.rom)?;
         let (model, _) = Model::of_rom(&rom)?;
+        let rom_id = u32::from_be_bytes(rom[..4].try_into().unwrap());
         let mut mac = model.build(rom, config.ram_kb * 1024)?;
         mac.set_monitor(config.monitor);
         if let Some(fpu) = config.fpu {
@@ -207,18 +227,27 @@ impl Session {
         if let Some(p) = config.pram.as_ref().and_then(|p| std::fs::read(p).ok()).filter(|p| p.len() == 256) {
             mac.rtc().pram.copy_from_slice(&p);
         }
+        let saved_pram = mac.rtc().pram;
+        let mut disks = [None, None];
+        let mut disc = None;
+        if let Some(path) = &config.state {
+            (disks, disc) = resume(&mut *mac, rom_id, path, &config)?;
+        }
         let network = mac.ethernet().filter(|_| config.network).map(|c| {
             c.connected = true;
             Router::new()
         });
         let shared = Arc::new(Shared::default());
+        *lock(&shared.disks) = disks.clone();
+        *lock(&shared.cd) = disc;
         let (commands, receiver) = channel();
-        let saved_pram = mac.rtc().pram;
         let worker = Worker {
             mac,
             shared: shared.clone(),
             receiver,
-            floppies: Default::default(),
+            rom_id,
+            hard_disks: config.hard_disks,
+            floppies: disks,
             queue: Default::default(),
             cd: config.cd,
             cd_queue: None,
@@ -234,6 +263,8 @@ impl Session {
             typing: VecDeque::new(),
             scrap: None,
             news: false,
+            testing: config.state.is_none().then_some((0, 0)),
+            hurry: !config.full_test,
         };
         let thread = std::thread::Builder::new()
             .name("fridge68".into())
@@ -249,6 +280,12 @@ impl Session {
     }
     pub fn send(&self, c: Command) {
         let _ = self.commands.send(c);
+    }
+    /// Waits until the state is saved.
+    pub fn save_state(&self, path: PathBuf, settings: Vec<u8>) -> Result<(), String> {
+        let (done, result) = channel();
+        self.send(Command::SaveState { path, settings, done });
+        result.recv().unwrap_or_else(|_| Err("The Mac has stopped.".into()))
     }
     pub fn status(&self) -> Status {
         *lock(&self.shared.status)
@@ -319,6 +356,9 @@ impl Drop for Session {
 
 struct Worker {
     mac: Box<dyn Machine>,
+    /// The checksum at the start of the ROM.
+    rom_id: u32,
+    hard_disks: Vec<(usize, PathBuf, bool)>,
     shared: Arc<Shared>,
     receiver: Receiver<Command>,
     /// The image file of the disk in each drive.
@@ -344,6 +384,11 @@ struct Worker {
     /// The number of its clipboard, and if something was copied since.
     scrap: Option<u16>,
     news: bool,
+    /// While nothing has shown on the screen since power-on or a reset: when that
+    /// was, and the last sound.
+    testing: Option<(u64, u64)>,
+    /// Hurry through the memory test.
+    hurry: bool,
 }
 
 impl Worker {
@@ -360,7 +405,7 @@ impl Worker {
                 std::thread::sleep(Duration::from_millis(10));
                 deadline = Instant::now();
             } else {
-                match self.speed {
+                match if self.hurries() { Speed::Unlimited } else { self.speed } {
                     Speed::Exact | Speed::Accelerated => {
                         let started = Instant::now();
                         if self.speed == Speed::Exact {
@@ -380,7 +425,8 @@ impl Worker {
                     }
                     Speed::Unlimited => {
                         let until = Instant::now() + tick;
-                        while Instant::now() < until {
+                        let hurries = self.hurries();
+                        while Instant::now() < until && hurries == self.hurries() {
                             self.mac.run_frame();
                             self.after_frame();
                         }
@@ -429,6 +475,7 @@ impl Worker {
                 Command::Reset => {
                     self.typing.clear();
                     self.mac.reset();
+                    self.testing = Some((self.mac.now(), self.mac.now()));
                 }
                 Command::Interrupt(down) => self.mac.interrupt(down),
                 Command::Pause(p) => self.paused = p,
@@ -465,6 +512,7 @@ impl Worker {
                         }
                     }
                 }
+                Command::SaveState { path, settings, done } => _ = done.send(self.save_state(&path, &settings)),
                 Command::TestVideo => self.test_video = Some(0),
                 Command::Quit => {
                     self.quit = true;
@@ -512,9 +560,34 @@ impl Worker {
             *c = (c.0 + 1, text);
         }
     }
+    /// Large Quadras test their memory for most of a minute before anything
+    /// shows. Nothing can be heard or done meanwhile, so the host need not wait.
+    fn hurries(&self) -> bool {
+        let second = self.mac.clock_hz();
+        let now = self.mac.now();
+        self.hurry
+            && self
+                .testing
+                .is_some_and(|(since, sound)| now - sound > TEST_AFTER * second && now - since < TEST_MOST * second)
+    }
+    fn watch_test(&mut self, sound: &[i16]) {
+        let Some((_, last)) = &mut self.testing else { return };
+        let p = self.mac.picture();
+        let black = |v: u8| match p.depth {
+            1 | 2 | 4 | 8 => p.palette.get(v as usize >> (8 - p.depth)).is_none_or(|c| *c == [0; 3]),
+            _ => v == 0,
+        };
+        let first = p.pixels.first().copied().unwrap_or(0);
+        if !black(first) || p.pixels.iter().any(|&v| v != first) {
+            self.testing = None;
+        } else if sound.iter().any(|s| s.unsigned_abs() > 100) {
+            *last = self.mac.now();
+        }
+    }
     fn after_frame(&mut self) {
         let sound = std::mem::take(self.mac.audio());
-        if self.speed != Speed::Unlimited {
+        self.watch_test(&sound);
+        if self.speed != Speed::Unlimited && !self.hurries() {
             let mut a = lock(&self.shared.audio);
             a.ring.extend(sound);
             if a.ring.len() > AUDIO_LIMIT {
@@ -611,8 +684,7 @@ impl Worker {
             }
         }
     }
-    /// Write changed disks and parameter RAM to the host.
-    fn save(&mut self, always: bool) {
+    fn save_floppies(&mut self, always: bool) {
         for d in 0..2 {
             let drive = &mut self.mac.drives()[d];
             if drive.disk.as_ref().is_some_and(|f| f.modified) && (always || !drive.motor_on()) {
@@ -623,6 +695,10 @@ impl Worker {
                 self.mac.drives()[d].disk = Some(disk);
             }
         }
+    }
+    /// Write changed disks and parameter RAM to the host.
+    fn save(&mut self, always: bool) {
+        self.save_floppies(always);
         for t in self.mac.scsi().targets.iter_mut().flatten() {
             let messages = t.disk.sync(always);
             lock(&self.shared.messages).extend(messages);
@@ -634,6 +710,36 @@ impl Worker {
             }
             self.saved_pram = pram;
         }
+    }
+
+    fn save_state(&mut self, path: &Path, settings: &[u8]) -> Result<(), String> {
+        if self.mac.powered_off() {
+            return Err("The Mac is switched off.".into());
+        }
+        self.save_floppies(true);
+        let mut images = vec![];
+        let mut s = states::Session::default();
+        for (id, path, read_only) in &self.hard_disks {
+            let mut more = vec![];
+            if let Some(t) = &self.mac.scsi().targets[*id] {
+                t.disk.save(&mut more);
+            }
+            s.disks.push((*id, states::bytes(path), more));
+            if !path.is_dir() {
+                images.push((path.clone(), !read_only));
+            }
+        }
+        for (kept, path) in s.floppies.iter_mut().zip(&self.floppies) {
+            if let Some(p) = path {
+                *kept = Some(states::bytes(p));
+                images.push((p.clone(), true));
+            }
+        }
+        if let Some(p) = &*lock(&self.shared.cd) {
+            s.cd = Some(states::bytes(p));
+            images.push((p.clone(), false));
+        }
+        states::save(path, settings, s, &images, |more| saved::save(&*self.mac, self.rom_id, more))
     }
 
     fn publish(&mut self) {
@@ -664,10 +770,55 @@ impl Worker {
         s.cd_waiting = self.cd_queue.is_some() as u8;
         s.powered_off = self.mac.powered_off() as u8;
         s.acceleration = self.acceleration as f32;
+        s.testing = self.testing.is_some() as u8;
     }
     fn say(&self, m: String) {
         lock(&self.shared.messages).push_back(m);
     }
+}
+
+/// Put a saved state in a new Mac. Returns the images in its drives.
+fn resume(
+    mac: &mut dyn Machine,
+    rom_id: u32,
+    path: &Path,
+    config: &Config,
+) -> Result<([Option<PathBuf>; 2], Option<PathBuf>), String> {
+    let file = states::read(path)?;
+    let state = saved::open(&file)?;
+    let s = states::session(&state.more)?;
+    if let Some(p) = s.changed(path).first() {
+        return Err(format!("{} has changed since this state was saved.", p.display()));
+    }
+    let same = |(a, b): (&(usize, PathBuf, bool), &(usize, Vec<u8>, Vec<u8>))| a.0 == b.0 && states::bytes(&a.1) == b.1;
+    if config.hard_disks.len() != s.disks.len() || !config.hard_disks.iter().zip(&s.disks).all(same) {
+        return Err("This state was saved with other hard disks.".into());
+    }
+    // The disc has to be there first: the drive's state is about it.
+    let disc = s.cd.as_deref().map(states::path);
+    if let Some(p) = &disc {
+        let disc = cdrom::open(p).map_err(|e| format!("{}: {e}", p.display()))?;
+        if let Some(d) = config.cd.and_then(|id| mac.scsi().cdroms[id].as_mut()) {
+            d.insert(disc);
+        }
+    }
+    state.load(mac, rom_id)?;
+    for (id, path, more) in &s.disks {
+        if let Some(t) = &mut mac.scsi().targets[*id] {
+            let bad = |_| format!("The state of {} can't be used.", path.escape_ascii());
+            t.disk.load(&mut Reader(more)).map_err(bad)?;
+        }
+    }
+    // The world has gone on.
+    mac.set_clock(config.clock);
+    mac.release_input();
+    mac.set_video(None);
+    if let Some(s) = mac.sound_in() {
+        s.connected = false;
+        s.unplug();
+    }
+    mac.set_pace(pace::EXACT);
+    Ok((s.floppies.map(|f| f.as_deref().map(states::path)), disc))
 }
 
 fn read(p: &Path) -> Result<Vec<u8>, String> {
@@ -758,6 +909,99 @@ mod tests {
         std::fs::remove_dir_all(d).unwrap();
     }
 
+    /// Needs the ROM of a Quadra: FRIDGE_ROM.
+    #[test]
+    #[ignore]
+    fn memory_test() {
+        let rom: PathBuf = std::env::var("FRIDGE_ROM").unwrap().into();
+        let model = Model::of_rom(&std::fs::read(&rom).unwrap()).unwrap().0;
+        if !matches!(model, Model::Quadra700 | Model::Quadra800 | Model::Quadra840av) {
+            return;
+        }
+        let time = |full_test| {
+            let config = Config {
+                rom: rom.clone(),
+                ram_kb: if model == Model::Quadra700 { 20 << 10 } else { 16 << 10 },
+                clock: 3_000_000_000,
+                full_test,
+                ..Default::default()
+            };
+            let started = Instant::now();
+            let s = Session::start(config).unwrap();
+            while started.elapsed().as_secs() < 3 || s.status().testing != 0 {
+                assert!(started.elapsed().as_secs() < 60);
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            started.elapsed()
+        };
+        let (full, short) = (time(true), time(false));
+        println!("{full:?}, {short:?}");
+        assert!(full.as_secs_f64() > short.as_secs_f64() * 1.2);
+    }
+    /// Save a state while a Mac starts from a floppy, with a disk, a folder and
+    /// parameter RAM, and go back to it after the disks have changed.
+    #[test]
+    #[ignore]
+    fn saved_state() {
+        let d = std::fs::canonicalize(dir("state")).unwrap();
+        let (floppy, hd, folder, state) = (d.join("f.img"), d.join("hd.img"), d.join("folder"), d.join("s"));
+        std::fs::copy(std::env::var("FRIDGE_FLOPPY").unwrap(), &floppy).unwrap();
+        create_image(&hd, 2 << 20).unwrap();
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("letter"), "dear").unwrap();
+        let rom: PathBuf = std::env::var("FRIDGE_ROM").unwrap().into();
+        let model = Model::of_rom(&std::fs::read(&rom).unwrap()).unwrap().0;
+        let config = Config {
+            rom,
+            ram_kb: model.ram_sizes()[0] as usize,
+            hard_disks: vec![(0, hd.clone(), false), (1, folder, false)],
+            clock: 3_000_000_000,
+            ..Default::default()
+        };
+        let wait = |ms| std::thread::sleep(Duration::from_millis(ms));
+        let s = Session::start(config.clone()).unwrap();
+        s.send(Command::Insert { drive: 0, path: floppy.clone(), read_only: false });
+        s.send(Command::Speed(Speed::Unlimited));
+        wait(3000);
+        s.send(Command::Pause(true));
+        s.save_state(state.clone(), b"settings".to_vec()).unwrap();
+        let picture = |s: &Session| {
+            let mut p = vec![0; MAX_WIDTH * MAX_HEIGHT * 4];
+            let (_, w, h) = s.frame(0, &mut p);
+            p.truncate(w * h * 4);
+            p
+        };
+        let then = picture(&s);
+        drop(s);
+        assert!(states::changed(&state).unwrap().is_empty());
+
+        for changed in [false, true] {
+            if changed {
+                std::fs::write(&hd, vec![1; 2 << 20]).unwrap();
+                std::fs::write(&floppy, vec![1; 819_200]).unwrap();
+                let c = Config { state: Some(state.clone()), ..config.clone() };
+                assert!(Session::start(c).err().unwrap().contains("has changed"));
+                assert_eq!(states::changed(&state).unwrap().len(), 2);
+                states::restore(&state, false).unwrap();
+            }
+            let s = Session::start(Config { state: Some(state.clone()), ..config.clone() }).unwrap();
+            assert_eq!(s.disk(0), Some(floppy.clone()));
+            wait(40);
+            s.send(Command::Pause(true));
+            wait(40);
+            let now = picture(&s);
+            let other = now.iter().zip(&then).filter(|(a, b)| a != b).count();
+            assert!(now.len() == then.len() && other * 20 < then.len(), "{other} of {} differ", then.len());
+            assert!(s.status().powered_off == 0 && s.status().halted == 0);
+            assert_eq!(s.message(), None);
+            drop(s);
+            states::restore(&state, false).unwrap(); // the Mac may have written
+        }
+        let other = Config { state: Some(state.clone()), hard_disks: vec![], ..config.clone() };
+        assert!(Session::start(other).err().unwrap().contains("other hard disks"));
+        states::remove(&state).unwrap();
+        std::fs::remove_dir_all(d).unwrap();
+    }
     /// Needs a ROM and a System 6 floppy: FRIDGE_ROM, FRIDGE_FLOPPY.
     /// Needs a hard disk with System 6 whose Finder window shows nothing but the
     /// System Folder. Works on a copy.

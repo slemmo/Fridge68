@@ -259,6 +259,14 @@ pub trait Machine: Send + fridge_cpu::state::State {
     fn has_mac_os(&mut self) -> bool {
         matches!(self.ram_at(0x2ae)[..4], [0, 0x40, 0, 0] | [0x40, _, 0, 0])
     }
+    /// Set the clock while the Mac runs: seconds since 1904 in local time. Mac OS
+    /// reads the chip only when it starts, and counts by itself after that.
+    fn set_clock(&mut self, seconds: u32) {
+        self.rtc().seconds = seconds;
+        if self.has_mac_os() {
+            self.ram_at_mut(0x20c)[..4].copy_from_slice(&seconds.to_be_bytes());
+        }
+    }
     /// No interrupt is being handled, and nothing keeps them off.
     fn undisturbed(&self) -> bool;
     /// Mouse movement that has not reached the Mac yet.

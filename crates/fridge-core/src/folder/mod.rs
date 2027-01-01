@@ -14,8 +14,10 @@
 mod hfs;
 mod host;
 mod names;
+mod saved;
 
 use crate::disk::Disk;
+use fridge_cpu::state::{Loaded, Reader};
 use hfs::{Body, Layout, Node, ROOT};
 use host::Stamp;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -113,7 +115,7 @@ pub struct Options {
 }
 
 /// Where an item is on the host.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 struct Place {
     parent: u32,
     name: String,
@@ -445,7 +447,10 @@ impl FolderDisk {
     }
     fn blocks_of(&self, f: &hfs::Fork) -> Vec<u32> {
         let units = f.extents.iter().flat_map(|e| e.0 as u32..e.0 as u32 + e.1 as u32);
-        units.flat_map(|u| (0..self.layout.unit).map(move |i| (u, i))).map(|(u, i)| PART + self.layout.block(u) + i).collect()
+        units
+            .flat_map(|u| (0..self.layout.unit).map(move |i| (u, i)))
+            .map(|(u, i)| PART + self.layout.block(u) + i)
+            .collect()
     }
 
     /// Bring the blocks of a file into memory: all of them, or only those that
@@ -580,18 +585,27 @@ impl FolderDisk {
         if !taken(&name) {
             return Ok(name);
         }
-        let other = |mark: &str| {
-            let p = Path::new(&name);
-            let stem = p.file_stem().unwrap_or_default().to_string_lossy();
-            let extension = p.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
-            (1..).map(|i| if i == 1 { format!("{stem} {mark}{extension}") } else { format!("{stem} {mark} {i}{extension}") })
-                .find(|n| !taken(n))
-                .unwrap()
-        };
+        let other =
+            |mark: &str| {
+                let p = Path::new(&name);
+                let stem = p.file_stem().unwrap_or_default().to_string_lossy();
+                let extension = p.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+                (1..)
+                    .map(|i| {
+                        if i == 1 {
+                            format!("{stem} {mark}{extension}")
+                        } else {
+                            format!("{stem} {mark} {i}{extension}")
+                        }
+                    })
+                    .find(|n| !taken(n))
+                    .unwrap()
+            };
         let folded = name.to_lowercase();
-        let owner = self.items.iter().find(|(_, i)| {
-            i.place.as_ref().is_some_and(|p| p.parent == parent && p.name.to_lowercase() == folded)
-        });
+        let owner = self
+            .items
+            .iter()
+            .find(|(_, i)| i.place.as_ref().is_some_and(|p| p.parent == parent && p.name.to_lowercase() == folded));
         match owner.map(|(&id, i)| (id, i.node.is_dir())) {
             Some((id, _)) if Some(id) == me => {}
             Some((id, false)) if gone.contains(&id) => {
@@ -607,7 +621,10 @@ impl FolderDisk {
             }
             None => {
                 let new = other("(Mac)");
-                let m = format!("{} was already in the folder. The Mac's version was saved as {new}.", folder.join(&name).display());
+                let m = format!(
+                    "{} was already in the folder. The Mac's version was saved as {new}.",
+                    folder.join(&name).display()
+                );
                 self.say(m);
                 return Ok(new);
             }
@@ -815,6 +832,12 @@ impl FolderDisk {
 }
 
 impl Disk for FolderDisk {
+    fn save(&self, out: &mut Vec<u8>) {
+        self.save_state(out);
+    }
+    fn load(&mut self, from: &mut Reader) -> Loaded {
+        self.load_state(from)
+    }
     fn blocks(&self) -> u32 {
         PART + self.layout.blocks
     }

@@ -325,7 +325,16 @@ private struct MemoryPage: View {
                         Text(kb % 1024 == 0 ? "\(kb / 1024) MB" : "2.5 MB").tag(kb)
                     }
                 }
-                Note("With more memory the Mac takes longer to start, because it tests all of it first.")
+                if emulator.configuration.mac.quadra {
+                    Toggle("Hurry through the memory test", isOn: Binding(
+                        get: { !(emulator.configuration.fullTest ?? false) },
+                        set: { emulator.configuration.fullTest = !$0 }))
+                    Note(
+                        "A Mac with much memory tests it behind a black screen after the startup sound. With 128 MB that "
+                            + "took a Quadra 840AV 40 seconds. This only makes you wait less: the Mac does the same work.")
+                } else {
+                    Note("With more memory the Mac takes longer to start, because it tests all of it first.")
+                }
                 if emulator.configuration.ramKB > 8192 { Note("System 6 uses 8 MB at most.") }
             }
         }

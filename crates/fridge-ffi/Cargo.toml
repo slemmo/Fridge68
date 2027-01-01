@@ -11,3 +11,4 @@ crate-type = ["staticlib", "rlib"]
 [dependencies]
 fridge-core = { path = "../fridge-core" }
 fridge-net = { path = "../fridge-net" }
+fridge-cpu = { path = "../fridge-cpu" }

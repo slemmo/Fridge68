@@ -1,5 +1,6 @@
 //! Block storage behind the emulated hard disks.
 
+use fridge_cpu::state::{Loaded, Reader};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 
@@ -18,6 +19,11 @@ pub trait Disk: Send {
     }
     /// The Mac has let go of the disk and wants to see its current contents.
     fn reload(&mut self) {}
+    /// For saved states: what is not in a file of its own.
+    fn save(&self, _out: &mut Vec<u8>) {}
+    fn load(&mut self, _from: &mut Reader) -> Loaded {
+        Ok(())
+    }
 }
 
 pub struct FileDisk {

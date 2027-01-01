@@ -5,6 +5,7 @@
 #![allow(clippy::missing_safety_doc)]
 
 pub mod session;
+pub mod states;
 
 use fridge_core::screen::Monitor;
 use fridge_core::video_in::Frame;
@@ -34,6 +35,8 @@ pub struct FridgeConfig {
     network: bool,
     monitor: u32,
     fpu: i32,
+    state: *const c_char,
+    full_test: bool,
 }
 
 unsafe fn path(p: *const c_char) -> PathBuf {
@@ -69,6 +72,8 @@ pub unsafe extern "C" fn fridge_start(c: *const FridgeConfig, error: *mut c_char
         monitor: Monitor::ALL.get(c.monitor as usize).copied().unwrap_or_default(),
         card: c.monitor == 7,
         fpu: (c.fpu != 0).then_some(c.fpu > 0),
+        full_test: c.full_test,
+        state: (!c.state.is_null()).then(|| path(c.state)),
     };
     match Session::start(config) {
         Ok(s) => Box::into_raw(Box::new(s)),
@@ -245,4 +250,42 @@ pub unsafe extern "C" fn fridge_create_image(p: *const c_char, bytes: u64, error
             false
         }
     }
+}
+
+/// Report a failure. Returns whether all went well.
+unsafe fn tell(r: Result<(), String>, error: *mut c_char, size: usize) -> bool {
+    r.map_err(|e| put(&e, error, size)).is_ok()
+}
+#[no_mangle]
+pub unsafe extern "C" fn fridge_save_state(
+    s: *mut Session,
+    p: *const c_char,
+    settings: *const u8,
+    settings_size: usize,
+    error: *mut c_char,
+    size: usize,
+) -> bool {
+    let settings = if settings_size == 0 { &[] } else { std::slice::from_raw_parts(settings, settings_size) };
+    tell((*s).save_state(path(p), settings.to_vec()), error, size)
+}
+#[no_mangle]
+pub unsafe extern "C" fn fridge_state_changes(p: *const c_char, text: *mut c_char, size: usize) -> i32 {
+    match states::changed(&path(p)) {
+        Ok(all) => {
+            put(&all.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>().join("\n"), text, size);
+            all.len() as i32
+        }
+        Err(e) => {
+            put(&e, text, size);
+            -1
+        }
+    }
+}
+#[no_mangle]
+pub unsafe extern "C" fn fridge_restore_disks(p: *const c_char, keep: bool, error: *mut c_char, size: usize) -> bool {
+    tell(states::restore(&path(p), keep), error, size)
+}
+#[no_mangle]
+pub unsafe extern "C" fn fridge_remove_state(p: *const c_char, error: *mut c_char, size: usize) -> bool {
+    tell(states::remove(&path(p)), error, size)
 }

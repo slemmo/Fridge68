@@ -3,6 +3,7 @@
 //! macOS keeps the first two itself. Elsewhere, for tests, they live in an
 //! AppleDouble file ("._name") next to the file.
 
+use fridge_cpu::state::{Loaded, Reader, State};
 use std::fs::{File, FileTimes, Metadata};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
@@ -22,6 +23,20 @@ impl Stamp {
     pub fn of(path: &Path) -> io::Result<Self> {
         let m = path.symlink_metadata()?;
         Ok(Self { modified: m.modified().ok(), data: m.len(), rsrc: rsrc_len(path) })
+    }
+}
+
+impl State for Stamp {
+    fn save(&self, out: &mut Vec<u8>) {
+        let time = self.modified.and_then(|t| t.duration_since(UNIX_EPOCH).ok());
+        (time.map(|t| (t.as_secs(), t.subsec_nanos())), self.data, self.rsrc).save(out);
+    }
+    fn load(&mut self, from: &mut Reader) -> Loaded {
+        let mut all = (None::<(u64, u32)>, 0, 0);
+        all.load(from)?;
+        let time = all.0.map(|(s, n)| UNIX_EPOCH + Duration::from_secs(s) + Duration::from_nanos(n as u64));
+        *self = Self { modified: time, data: all.1, rsrc: all.2 };
+        Ok(())
     }
 }
 
@@ -114,7 +129,11 @@ pub fn set_dates(path: &Path, created: u32, modified: u32, offset: i64) -> io::R
     let unix = |t: u32| {
         let s = t as i64 - EPOCH - offset;
         let d = Duration::from_secs(s.unsigned_abs());
-        if s < 0 { UNIX_EPOCH - d } else { UNIX_EPOCH + d }
+        if s < 0 {
+            UNIX_EPOCH - d
+        } else {
+            UNIX_EPOCH + d
+        }
     };
     let times = platform::with_created(FileTimes::new().set_modified(unix(modified)), unix(created));
     File::options().write(true).open(path)?.set_times(times)
@@ -135,7 +154,11 @@ pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
 /// Remove one file or empty folder for good.
 pub fn remove(path: &Path, dir: bool) -> io::Result<()> {
     platform::remove_sidecar(path);
-    if dir { std::fs::remove_dir(path) } else { std::fs::remove_file(path) }
+    if dir {
+        std::fs::remove_dir(path)
+    } else {
+        std::fs::remove_file(path)
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -150,7 +173,14 @@ mod platform {
 
     extern "C" {
         fn getxattr(p: *const c_char, name: *const c_char, v: *mut c_void, n: usize, at: u32, options: c_int) -> isize;
-        fn setxattr(p: *const c_char, name: *const c_char, v: *const c_void, n: usize, at: u32, options: c_int) -> c_int;
+        fn setxattr(
+            p: *const c_char,
+            name: *const c_char,
+            v: *const c_void,
+            n: usize,
+            at: u32,
+            options: c_int,
+        ) -> c_int;
         fn removexattr(p: *const c_char, name: *const c_char, options: c_int) -> c_int;
     }
     const NOFOLLOW: c_int = 1;
@@ -191,7 +221,11 @@ mod platform {
                 setxattr(p.as_ptr(), FINDER.as_ptr(), info.as_ptr().cast(), 32, 0, NOFOLLOW)
             }
         };
-        if r == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+        if r == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
     }
     pub fn with_created(t: FileTimes, created: SystemTime) -> FileTimes {
         t.set_created(created)
@@ -257,7 +291,11 @@ mod platform {
     }
     pub fn rename_sidecar(from: &Path, to: &Path) -> io::Result<()> {
         let from = sidecar(from);
-        if from.exists() { std::fs::rename(from, sidecar(to)) } else { Ok(()) }
+        if from.exists() {
+            std::fs::rename(from, sidecar(to))
+        } else {
+            Ok(())
+        }
     }
     pub fn remove_sidecar(path: &Path) {
         let _ = std::fs::remove_file(sidecar(path));

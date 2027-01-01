@@ -29,6 +29,9 @@ struct StatusBar: View {
     }
     private var hint: String {
         if emulator.status.halted != 0 { return "The Mac has halted. Reset it from the Machine menu." }
+        if emulator.status.testing != 0 {
+            return "The Mac is testing its memory. The screen is black until that is done."
+        }
         if emulator.configuration.freeMouse { return "F12 opens settings" }
         return capture.on ? "Control-Option releases the mouse" : "Click the screen to use the mouse. F12 opens settings"
     }

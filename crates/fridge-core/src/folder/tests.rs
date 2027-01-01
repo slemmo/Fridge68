@@ -279,3 +279,42 @@ fn many_files() {
     d.reload();
     assert!(d.sync(true).is_empty());
 }
+
+#[test]
+fn saved_state() {
+    let f = Folder::new("state", &[("a", "one"), ("b", "two"), ("dir/c", "three")]);
+    let mut d = f.disk();
+    mac(&mut d, |n, data| _ = add(n, data, ROOT, "new", Some("made by the Mac")));
+    d.write(PART + d.layout.block(d.layout.count - 1), &[7; 512]).unwrap(); // not synced yet
+    let mut state = vec![];
+    Disk::save(&d, &mut state);
+    let before = f.list();
+    let nodes = volume(&mut d).nodes;
+
+    let mut e = f.disk();
+    Disk::load(&mut e, &mut Reader(&state)).unwrap();
+    assert!(volume(&mut e).nodes == nodes && contents(&mut e, &nodes) == contents(&mut d, &nodes));
+    let mut again = vec![];
+    Disk::save(&e, &mut again);
+    assert!(again == state);
+    assert!(e.sync(true).is_empty());
+    assert_eq!(f.list(), before);
+
+    // The folder goes on, and the Mac goes back: both versions stay.
+    fs::write(f.0.join("a"), "changed").unwrap();
+    fs::write(f.0.join("later"), "unknown").unwrap();
+    let mut e = f.disk();
+    Disk::load(&mut e, &mut Reader(&state)).unwrap();
+    let m = e.sync(false);
+    assert!(m.len() == 1 && m[0].contains("/a."), "{m:?}");
+    mac(&mut e, |n, data| {
+        let a = id(n, "a");
+        data.insert((a, false), b"by the Mac".to_vec());
+        add(n, data, ROOT, "later", Some("mine"));
+    });
+    let now = f.list();
+    for l in ["a=changed", "a (Mac)=by the Mac", "later=unknown", "later (Mac)=mine", "b=two", "dir/c=three"] {
+        assert!(now.iter().any(|n| n == l), "{l} is missing in {now:?}");
+    }
+    assert!(Disk::load(&mut e, &mut Reader(&state[..state.len() / 2])).is_err());
+}

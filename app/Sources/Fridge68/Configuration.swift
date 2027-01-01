@@ -64,6 +64,8 @@ struct Configuration: Codable, Equatable {
     var monitor: MacMonitor?
     /// A floating-point unit. Missing in files from before there was a choice.
     var fpu: Bool?
+    /// Let the memory test at power-on take all of its time. Missing in older files.
+    var fullTest: Bool?
     /// Missing in files from before there was video input.
     var video: VideoSource?
     /// Connect this computer's microphone to the sound input.

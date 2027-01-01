@@ -27,6 +27,7 @@ name = "fridge-ffi"
 version = "0.1.0"
 dependencies = [
  "fridge-core",
+ "fridge-cpu",
  "fridge-net",
 ]
 

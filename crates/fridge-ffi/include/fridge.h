@@ -64,6 +64,13 @@ typedef struct {
     // The floating-point unit of the IIsi (a 68882) and the Quadra 605 (a full
     // 68040): 1 with, -1 without, 0 as the engine has it. Others ignore it.
     int32_t fpu;
+    // A saved state to go on from, or NULL. Everything else here has to be as it
+    // was then, and the disks too: see fridge_restore_disks.
+    const char *state;
+    // Wait while the Mac tests its memory behind a black screen after power-on,
+    // as long as it took then. Otherwise the whole Mac runs as fast as it can
+    // until something shows. The Mac can't tell the difference.
+    bool full_test;
 } FridgeConfig;
 
 typedef struct {
@@ -79,6 +86,7 @@ typedef struct {
     uint8_t powered_off;          // the Mac has switched itself off
     uint8_t cd_waiting;           // a disc waits for the CD-ROM drive
     float acceleration;           // how many times as fast the processor runs
+    uint8_t testing;              // nothing has shown on the screen since power-on
 } FridgeStatus;
 
 typedef enum {
@@ -141,6 +149,21 @@ bool fridge_disk(FridgeSession *, uint32_t drive, char *path, size_t size);
 bool fridge_cd(FridgeSession *, char *path, size_t size);
 // The next message for the user. False if there is none.
 bool fridge_message(FridgeSession *, char *text, size_t size);
+
+// Save the running Mac as the folder `path`, in place of an older state there.
+// It holds copies of the disks too, and `settings` as the file "settings", for
+// the app. An app may add a "picture.png". Waits until all is written, so don't
+// call it from the main thread.
+bool fridge_save_state(FridgeSession *, const char *path, const uint8_t *settings, size_t settings_size, char *error,
+                       size_t error_size);
+// How many disk images have changed since the state was saved, with their paths in
+// lines. Or -1 with what is wrong with the state.
+int32_t fridge_state_changes(const char *path, char *text, size_t size);
+// Put those back as they were. With `keep`, what they are now stays next to them,
+// as "Name (newer)". No session may be using them.
+bool fridge_restore_disks(const char *path, bool keep, char *error, size_t error_size);
+// Delete a state with its copies of disks.
+bool fridge_remove_state(const char *path, char *error, size_t error_size);
 
 // Name the ROM in `text` and return its FridgeModel, or say what is wrong with it
 // and return 0.
