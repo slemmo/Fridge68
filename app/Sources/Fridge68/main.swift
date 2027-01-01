@@ -12,6 +12,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var screen: ScreenView!
     /// The model that the Mac's window was last sized for.
     private var fitted = (width: 0, height: 0)
+    /// The Mac was switched off in full screen.
+    private var hidesAfterFullScreen = false
     private var watching: Set<AnyCancellable> = []
     private let stateMenu = NSMenu(title: "Go On from a Saved State")
 
@@ -31,7 +33,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         emulator.switchedOff = { [weak self] in
             guard let self else { return }
             self.screen.release()
-            self.mac.close()
+            self.hideMac()
             self.showSettings(nil)
         }
         settings.makeKeyAndOrderFront(nil)
@@ -108,7 +110,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             mac.center()
         }
     }
+    /// Not `close`: an MTKView never draws again after its window was closed.
+    private func hideMac() {
+        if mac.styleMask.contains(.fullScreen) {
+            hidesAfterFullScreen = true
+            mac.toggleFullScreen(nil)
+        } else {
+            mac.orderOut(nil)
+        }
+    }
+    func windowDidExitFullScreen(_ notification: Notification) {
+        if hidesAfterFullScreen { mac.orderOut(nil) }
+        hidesAfterFullScreen = false
+    }
     private func showMac() {
+        hidesAfterFullScreen = false
         settings.orderOut(nil)
         mac.title = emulator.running?.name ?? "Fridge68"
         mac.makeKeyAndOrderFront(nil)
@@ -134,8 +150,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         guard emulator.busy == nil, confirm("Switch the Mac off?", button: "Switch Off") else { return false }
         emulator.stop()
+        hideMac()
         showSettings(nil)
-        return true
+        return false
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
         if !hasVisibleWindows { emulator.session == nil ? showSettings(nil) : showMac() }
@@ -204,7 +221,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             if running {
                 self.showMac()
             } else {
-                self.mac.orderOut(nil)
+                self.hideMac()
                 self.showSettings(nil)
             }
         }

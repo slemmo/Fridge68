@@ -33,8 +33,8 @@ final class ScreenView: MTKView, MTKViewDelegate {
         super.init(frame: .zero, device: MTLCreateSystemDefaultDevice())
         delegate = self
         clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
-        // MTKView's own timer can stop for good when its window is closed and
-        // opened again, so we drive it ourselves.
+        // MTKView's own timer stops for good when its window is closed, so we
+        // drive it ourselves.
         isPaused = true
         enableSetNeedsDisplay = false
         makePipeline()
