@@ -147,6 +147,8 @@ The last four need a ROM or Apple disks, so they do not run in CI.
 
 Copyright (C) 2026-2027 slemmo. Fridge68 is free software under the
 [GNU General Public License, version 3](LICENSE), without any warranty.
+Forks are welcome. If you share a changed version, please give it
+[a name and an icon of its own](NAME.md).
 
 The code is our own, written from Apple's and Motorola's documents and by watching
 what ROMs do. The hardware notes of [granny-smith](https://github.com/pappadf/granny-smith)
