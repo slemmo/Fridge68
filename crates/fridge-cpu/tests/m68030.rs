@@ -193,10 +193,18 @@ fn flat(j: &J) -> BTreeMap<String, u128> {
 fn m68030_vectors() {
     vectors::<30>("68030");
 }
+/// The 68020 has no vectors of its own. Apart from a few instructions it does the
+/// same as the 68030.
+#[test]
+fn m68020_vectors() {
+    vectors::<20>("68030");
+}
 #[test]
 fn m68040_vectors() {
     vectors::<40>("68040");
 }
+/// Memory management, and the frames of the 68882.
+const ONLY_68030: [&str; 6] = ["pflush", "pload", "pmove", "ptest", "fsave", "frestore"];
 fn vectors<const G: u32>(chip: &str) {
     let root = std::env::var("FRIDGE_M68K_TEST")
         .map(PathBuf::from)
@@ -218,7 +226,7 @@ fn vectors<const G: u32>(chip: &str) {
     files.sort();
     for file in files {
         let name = file.file_name().unwrap().to_string_lossy().into_owned();
-        if !name.starts_with(&only) {
+        if !name.starts_with(&only) || G == 20 && ONLY_68030.iter().any(|n| name.starts_with(n)) {
             continue;
         }
         let text = std::process::Command::new("gzip").arg("-dc").arg(&file).output().unwrap().stdout;
@@ -428,6 +436,55 @@ fn restarts_after_page_faults() {
     assert_eq!(bus.0[0x4ffe..0x5000], [0x11; 2]);
     assert_eq!(long(0x5000), 0x1112_5555);
     assert_eq!(&bus.0[0x800..0x802], &[0, 4]);
+}
+
+/// What tells a 68020 from a 68030: no memory management, a cache of 64 long words,
+/// and other bits in its control register.
+#[test]
+fn m68020_differs() {
+    let run = |code: &[u16], steps: usize| {
+        let mut ram = vec![0u8; 0x10000];
+        ram[..8].copy_from_slice(&[0, 0, 0xf0, 0, 0, 0, 0x10, 0]);
+        ram[0x08..0x0c].copy_from_slice(&0x1800u32.to_be_bytes());
+        ram[0x2c..0x30].copy_from_slice(&0x2000u32.to_be_bytes());
+        for (i, w) in code.iter().enumerate() {
+            ram[0x1000 + 2 * i..][..2].copy_from_slice(&w.to_be_bytes());
+        }
+        let mut bus = Ram(ram, 0, 0);
+        let mut c = Cpu::<20>::new();
+        c.reset(&mut bus);
+        (0..steps).for_each(|_| c.step(&mut bus));
+        (c, bus)
+    };
+    // pflusha; nothing answers as coprocessor 0
+    assert_eq!(run(&[0xf000, 0x2400], 1).0.pc, 0x2000);
+    // move.l #-1,d0; movec d0,cacr; movec cacr,d1: only two bits can be read
+    let (c, _) = run(&[0x70ff, 0x4e7b, 0x0002, 0x4e7a, 0x1002], 3);
+    assert_eq!(c.d[1], 3);
+    // moveq #7,d0; movec d0,sfc; moves.w (a0),d1 with A0 = $20000 and $22000: only
+    // the floating-point unit is there
+    for (low, pc) in [(0, 0x1800), (0x2000, 0x1010)] {
+        let code = [0x7007, 0x4e7b, 0, 0x41f9, 2, low, 0x0e50, 0x1000];
+        assert_eq!(run(&code, 4).0.pc, pc);
+    }
+    // The cache keeps an instruction that memory no longer has, until it is emptied:
+    // moveq #1,d0; movec d0,cacr; moveq #5,d2; move.w #$7406,$1006.w; bra back
+    let code = [0x7001, 0x4e7b, 2, 0x7405, 0x31fc, 0x7406, 0x1006, 0x60f6];
+    assert_eq!(run(&code, 6).0.d[2], 5);
+    // The same with moveq #9,d0, which empties it each time.
+    let code = [0x7009, 0x4e7b, 2, 0x7405, 0x31fc, 0x7406, 0x1006, 0x60f0];
+    assert_eq!(run(&code, 9).0.d[2], 6);
+    // movea.w #$1234,a2; callm #4,$1040.w; the module gets its data in A2 and its
+    // arguments above a frame of 24 bytes; rtm a2 undoes that, and drops the arguments
+    let mut code = vec![0u16; 0x34];
+    code[..5].copy_from_slice(&[0x347c, 0x1234, 0x06f8, 4, 0x1040]);
+    code[0x20..0x26].copy_from_slice(&[0, 0, 0, 0x1060, 0, 0x5678]);
+    code[0x30..0x32].copy_from_slice(&[0xa000, 0x06ca]);
+    let (c, bus) = run(&code, 2);
+    assert_eq!((c.pc, c.a[2], c.a[7]), (0x1062, 0x5678, 0xf000 - 24));
+    assert_eq!(bus.0[0xf000 - 12..0xf000], [0, 0, 0x10, 0x0a, 0, 0, 0x12, 0x34, 0, 0, 0xf0, 0]);
+    let (c, _) = run(&code, 3);
+    assert_eq!((c.pc, c.a[2], c.a[7]), (0x100a, 0x1234, 0xf004));
 }
 
 /// The same on the 68040, with copy-back caches on, and MOVE16.

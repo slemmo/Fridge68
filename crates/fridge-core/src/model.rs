@@ -1,6 +1,6 @@
 //! The Macs that can be emulated, and how to tell their ROMs apart.
 
-use crate::{MacAv, MacIici, MacPlus, MacQuadra, MacSe, MacSe30, Machine};
+use crate::{MacAv, MacIi, MacIici, MacPlus, MacQuadra, MacSe, MacSe30, Machine};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Model {
@@ -15,16 +15,19 @@ pub enum Model {
     Quadra700 = 9,
     Quadra605 = 10,
     Quadra840av = 11,
+    Ii = 12,
 }
 
 /// Checksum, model, description.
-const ROMS: [(u32, Model, &str); 13] = [
+const ROMS: [(u32, Model, &str); 15] = [
     (0x4d1e_eee1, Model::Plus, "Mac Plus ROM version 1"),
     (0x4d1e_eae1, Model::Plus, "Mac Plus ROM version 2"),
     (0x4d1f_8172, Model::Plus, "Mac Plus ROM version 3"),
     (0xb2e3_62a8, Model::Se, "Mac SE ROM"),
     (0xb306_e171, Model::SeFdhd, "Mac SE FDHD ROM (also called SE SuperDrive)"),
     (0xa49f_9914, Model::Classic, "Mac Classic ROM"),
+    (0x9779_d2c4, Model::Ii, "Mac II ROM"),
+    (0x9785_1db6, Model::Ii, "Mac II ROM, first version"),
     (0x9722_1136, Model::Se30, "SE/30 ROM (also used in the IIx and IIcx)"),
     (0x368c_adfe, Model::Iici, "Mac IIci ROM"),
     (0x36b7_fb6c, Model::Iisi, "Mac IIsi ROM"),
@@ -35,11 +38,12 @@ const ROMS: [(u32, Model, &str); 13] = [
 ];
 
 impl Model {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Plus,
         Self::Se,
         Self::SeFdhd,
         Self::Classic,
+        Self::Ii,
         Self::Se30,
         Self::Iisi,
         Self::Iici,
@@ -65,7 +69,7 @@ impl Model {
     pub(crate) fn rom_size(self) -> usize {
         match self {
             Self::Plus => 0x2_0000,
-            Self::Se | Self::SeFdhd | Self::Se30 => 0x4_0000,
+            Self::Se | Self::SeFdhd | Self::Ii | Self::Se30 => 0x4_0000,
             Self::Classic | Self::Iisi | Self::Iici => 0x8_0000,
             Self::Quadra605 | Self::Quadra700 | Self::Quadra800 => 0x10_0000,
             Self::Quadra840av => 0x20_0000,
@@ -76,6 +80,7 @@ impl Model {
         const M: u32 = 1024;
         match self {
             Self::Plus | Self::Se | Self::SeFdhd | Self::Classic => &[M, 2 * M, 2560, 4 * M],
+            Self::Ii => &[M, 2 * M, 4 * M, 5 * M, 8 * M],
             Self::Se30 => {
                 &[M, 2 * M, 4 * M, 5 * M, 8 * M, 16 * M, 17 * M, 20 * M, 32 * M, 64 * M, 68 * M, 80 * M, 128 * M]
             }
@@ -106,6 +111,7 @@ impl Model {
         Ok(match self {
             Self::Plus => Box::new(MacPlus::new(rom, ram_size)?),
             Self::Se | Self::SeFdhd | Self::Classic => Box::new(MacSe::new(self, rom, ram_size)?),
+            Self::Ii => Box::new(MacIi::new(rom, ram_size)?),
             Self::Se30 => Box::new(MacSe30::new(rom, ram_size)?),
             Self::Iisi | Self::Iici => Box::new(MacIici::new(self, rom, ram_size)?),
             Self::Quadra605 | Self::Quadra700 | Self::Quadra800 => Box::new(MacQuadra::new(self, rom, ram_size)?),

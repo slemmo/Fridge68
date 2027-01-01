@@ -120,7 +120,7 @@ impl<const G: u32> Cpu<G> {
     /// indexed ones, which depend on the next word.
     #[inline(always)]
     fn address_time<const K: u8, B: Bus32>(&mut self, bus: &mut B, mode: u32, r: usize, sz: u32) {
-        if Self::M040 || K == NONE || mode == 6 || mode == 7 && r == 3 {
+        if G != 30 || K == NONE || mode == 6 || mode == 7 && r == 3 {
             return;
         }
         // Head, clocks besides the bus cycle, tail.
@@ -225,6 +225,9 @@ impl<const G: u32> Cpu<G> {
     }
     /// The clocks of the 68020's own addresses, without the bus cycles.
     fn full_format<const K: u8, B: Bus32>(&mut self, bus: &mut B, w: u32) {
+        if Self::M020 {
+            return self.full_format2(bus, w);
+        }
         let (mut head, mut n, tail) = match K {
             FETCH => (4, 4, 0),
             FETCH_WORD => (6, 6, 0),
@@ -501,7 +504,7 @@ impl<const G: u32> Cpu<G> {
             0xe => self.linee(bus, op),
             _ => match op >> 9 & 7 {
                 2 | 3 if Self::M040 => self.line_f4(bus, op),
-                0 if !Self::M040 => self.op_mmu(bus, op),
+                0 if G == 30 => self.op_mmu(bus, op),
                 1 => self.op_fpu(bus, op),
                 _ => self.trap(Why::Before(11)),
             },
@@ -559,6 +562,7 @@ impl<const G: u32> Cpu<G> {
             return match kind {
                 0..=2 => self.cmp2(bus, op),
                 5..=7 => self.cas(bus, op),
+                3 if Self::M020 => self.module(bus, op),
                 _ => self.trap(Why::Before(4)),
             };
         }
@@ -762,6 +766,9 @@ impl<const G: u32> Cpu<G> {
             }
             // The answer of an idle one.
             0x0802
+        } else if Self::M020 && self.sfc == 7 && a >> 16 & 15 == 2 {
+            let bad = Fault { addr: a, fc: 7, size: sz as u8, ..Default::default() };
+            return self.fault(bad); // no other coprocessor
         } else {
             self.rd(bus, a, self.sfc, sz)?
         };
@@ -996,6 +1003,7 @@ impl<const G: u32> Cpu<G> {
             v[i] = sext(self.rd(bus, a, f, sz)?, sz);
             // Every register takes 4 clocks, some of which the bus may need.
             self.clk(bus, 4u32.saturating_sub((bus.now() - before) as u32));
+            self.step2(bus, 1, 0);
             a = a.wrapping_add(sz);
         }
         for i in (0..16).filter(|i| list >> i & 1 != 0) {
@@ -1051,6 +1059,7 @@ impl<const G: u32> Cpu<G> {
             return self.trap(Why::After(5));
         }
         self.link(bus, if op & 0x38 == 0 { 6 } else { 0 }, if signed { 90 } else { 78 }, 0);
+        self.step2(bus, if signed { 12 } else { 0 }, 0);
         let (quo, rem) = if signed {
             let d = if wide { ((self.d[r] as u64) << 32 | self.d[q] as u64) as i64 } else { self.d[q] as i32 as i64 };
             let s = s as i32 as i64;
@@ -1105,7 +1114,7 @@ impl<const G: u32> Cpu<G> {
             0x30 => {
                 self.privileged()?;
                 bus.reset_devices();
-                self.clk(bus, 518);
+                self.clk23(bus, 518);
                 Ok(())
             }
             0x31 => {
@@ -1272,6 +1281,7 @@ impl<const G: u32> Cpu<G> {
     pub(super) fn dbcc<B: Bus32>(&mut self, bus: &mut B, r: usize, done: bool, to: u32) -> R<()> {
         if done {
             self.link(bus, 6, 6, 0);
+            self.step2(bus, 6, 3);
             return Ok(());
         }
         let n = (self.d[r] as u16).wrapping_sub(1);
@@ -1282,9 +1292,11 @@ impl<const G: u32> Cpu<G> {
                 self.pipe.time.execute = 3;
             }
             self.link(bus, 6, 6, 0);
+            self.step2(bus, 6, 3);
             self.jump(to);
         } else {
             self.link(bus, 10, 10, 0);
+            self.step2(bus, 10, 3);
         }
         Ok(())
     }
@@ -1300,6 +1312,7 @@ impl<const G: u32> Cpu<G> {
         match op >> 8 & 15 {
             1 => {
                 self.link(bus, 2, 4, 0);
+                self.step2(bus, 4, 2);
                 self.push(bus, 4, self.pc)?;
                 self.jump(to);
             }
@@ -1308,11 +1321,13 @@ impl<const G: u32> Cpu<G> {
                     self.pipe.time.address = 2;
                 }
                 self.link(bus, 6, 6, 0);
+                self.step2(bus, 6, 3);
                 self.jump(to);
             }
             _ => {
                 let n = if matches!(op & 0xff, 0 | 0xff) { 6 } else { 4 };
                 self.link(bus, n, n, 0);
+                self.step2(bus, n, 3);
             }
         }
         Ok(())

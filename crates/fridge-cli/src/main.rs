@@ -16,8 +16,8 @@ use std::path::{Path, PathBuf};
 const USAGE: &str = "\
 usage: fridge68 --rom FILE [options]
 
-The ROM decides which Mac this is: Plus, SE, SE FDHD, Classic, SE/30, IIsi,
-IIci or Quadra 605, 700, 800 or 840AV.
+The ROM decides which Mac this is: Plus, SE, SE FDHD, Classic, II, SE/30,
+IIsi, IIci or Quadra 605, 700, 800 or 840AV.
 
   --ram MB            1, 2, 2.5 or 4 (default 4); up to 128 in the SE/30 and
                       IIci, 8 to 136 in the Quadra 800,
@@ -34,6 +34,8 @@ IIci or Quadra 605, 700, 800 or 840AV.
   --test-video        a moving test picture at the video socket (Quadra 840AV)
   --card              our own graphics card in a slot, with up to 2560 x 1440, in
                       place of the built-in video (IIci, IIsi, Quadras)
+  --mac-ii            a Macintosh II with the SE/30's ROM, which was its upgrade
+                      for 1.44 MB floppies
   --no-fpu            without the floating-point unit, as an IIsi was sold
   --fpu               with one, as in a Quadra 605 with a full 68040
   --network           connect the Ethernet port, through the host's sockets
@@ -77,7 +79,8 @@ fn main() {
     let mut args = std::env::args().skip(1);
     let (mut rom, mut ram, mut seconds) = (None, 4.0f64, 30.0f64);
     let (mut floppies, mut disks, mut cds, mut actions) = (vec![], vec![], vec![], vec![]);
-    let (mut interactive, mut network, mut card, mut test_video, mut test_sound) = (false, false, false, false, false);
+    let (mut interactive, mut network, mut card, mut mac_ii) = (false, false, false, false);
+    let (mut test_video, mut test_sound) = (false, false);
     let mut monitor = Monitor::default();
     let mut fpu = None;
     let mut load_state = None;
@@ -114,6 +117,7 @@ fn main() {
             "--no-fpu" => fpu = Some(false),
             "--fpu" => fpu = Some(true),
             "--card" => card = true,
+            "--mac-ii" => mac_ii = true,
             "--test-video" => test_video = true,
             "--test-sound" => test_sound = true,
             "--monitor" => {
@@ -137,6 +141,7 @@ fn main() {
     let ram = (ram * 1048576.0) as usize;
     ROM.set(rom.first_chunk().map_or(0, |b| u32::from_be_bytes(*b)));
     let (model, _) = Model::of_rom(&rom).unwrap_or_else(|e| fail(e));
+    let model = if mac_ii && model == Model::Se30 { Model::Ii } else { model };
     let mut mac = model.build(rom, ram).unwrap_or_else(|e| fail(e));
     let mac = &mut *mac;
     mac.set_monitor(monitor);

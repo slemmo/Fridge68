@@ -571,7 +571,7 @@ private struct DisplayPage: View {
                     ForEach(c.mac.monitors) { Text($0.name).tag($0) }
                 }
                 if c.connected == .card {
-                    Note("This card never existed. It has 15 sizes from 640 × 480 to 2560 × 1440, up to millions of colours, and memory as fast as the Mac's own. It takes the place of the built-in video.")
+                    Note("This card never existed. It has 15 sizes from 640 × 480 to 2560 × 1440, up to millions of colours, and memory as fast as the Mac's own." + (c.mac == .ii ? " The Macintosh II has no video without a card." : " It takes the place of the built-in video."))
                 }
                 if c.connected == .multipleScan || c.connected == .card {
                     Note("Choose the resolution in the Mac's own Control Panel, under Monitors & Sound or Monitors. It changes at once, without a restart.")

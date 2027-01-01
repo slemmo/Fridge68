@@ -2,6 +2,7 @@
 # Save a Mac while it reads and writes a floppy, and while it starts from a hard
 # disk, go on from the saved state, and check that it ends up exactly the same.
 # Usage: scripts/state-test.sh ROM [HARD_DISK_IMAGE]   (opened read-only)
+# FRIDGE_OPTIONS: more options for the command line.
 # Needs m68k-linux-gnu binutils.
 set -e
 cd "$(dirname "$0")/.."
@@ -16,7 +17,7 @@ case $(od -An -tx1 -N4 "$rom" | tr -d ' ') in
     *) ram=8 ;;
 esac
 sh tools/bootdisk/make.sh floppy "$t/f.img" > /dev/null
-run() { target/release/fridge68 --rom "$rom" --ram $ram --out "$t" "$@" 2> /dev/null; }
+run() { target/release/fridge68 --rom "$rom" $FRIDGE_OPTIONS --ram $ram --out "$t" "$@" 2> /dev/null; }
 check() { # name, then how to start
     name=$1; shift
     for at in 7.3 16.1 27.7; do

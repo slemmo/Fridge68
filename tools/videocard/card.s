@@ -4,6 +4,10 @@
 |
 | Every size is a video sResource; its ID is also the display mode ID that the
 | Display Manager uses. Only the chosen one is enabled.
+|
+| With MACII defined, this is the ROM for a Macintosh II. Its QuickDraw uses
+| addresses while only 24 bits of them count. So the screen is where they work
+| both ways, from $s00000 in the slot, and there is room for 6 MB.
 
         .text
         .org 0
@@ -37,9 +41,42 @@
         \each   8e, 2560, 1440, 0
         .endm
         .set    FIRST, 0x80
+        .ifndef STARTDEPTH
+        .set    STARTDEPTH, 3
+        .endif
         .set    COUNT, 15
+        .ifndef DEFAULT
         .set    DEFAULT, 0x83           | 1024 x 768
+        .endif
         .set    DEPTHS, 6               | 1, 2, 4, 8, 16 and 32 bits
+        .set    FLAGS, 6                | open at start, 32-bit addresses
+        .ifdef  MACII
+        .set    FLAGS, 2
+        .endif
+
+        | The last depth there is room for, from 0, in the symbol `most`
+        .macro  MOST w, h
+        .set    most, DEPTHS - 1
+        .ifdef  MACII
+        .if     \w * \h * 4 > 0x600000
+        .set    most, 4
+        .endif
+        .if     \w * \h * 2 > 0x600000
+        .set    most, 3
+        .endif
+        .endif
+        .endm
+        | The last one that fits in the 1 MB that 24-bit addresses can reach, of
+        | those with a colour table: all that a Macintosh II can use before the
+        | system has loaded 32-Bit QuickDraw.
+        .macro  EARLY w, h
+        .set    early, 3
+        .rept   3
+        .if     (\w * \h) << early > 0x800000
+        .set    early, early - 1
+        .endif
+        .endr
+        .endm
 
         .set    REGS, 0xf00000          | registers, all long words
         .set    MODE, 4                 | size << 8 | depth
@@ -136,12 +173,13 @@ video\id:
         OFFS    1, videoType
         OFFS    2, videoName
         OFFS    4, drivers
-        WORD    7, 6                    | open at start, 32-bit addresses
+        WORD    7, FLAGS
         WORD    8, 1                    | hardware device ID
         OFFS    10, baseOffset
         OFFS    11, frameLength
         .set    n, 0
-        .rept   DEPTHS
+        MOST    \w, \h
+        .rept   most + 1
         OFFS    128 + n, modes\id + n * 62
         .set    n, n + 1
         .endr
@@ -205,10 +243,23 @@ init:
         blo     1f
         move.b  #DEFAULT, d3
         move.b  d3, 3(a3)
-        move.b  #128 + 3, 2(a3)
+        move.b  #128 + STARTDEPTH, 2(a3)
         move.l  a3, spsPointer(a0)
         SLOT    18                      | sPutPRAMRec
-1:      | only this size stays enabled
+1:
+        .ifdef  MACII
+        moveq   #0, d0
+        move.b  d3, d0
+        sub.b   #FIRST, d0
+        move.b  earlyDepths(pc, d0.w), d0
+        cmp.b   2(a3), d0
+        bhs     1f
+        move.b  d0, 2(a3)
+        move.l  a3, spsPointer(a0)
+        SLOT    18                      | sPutPRAMRec
+1:
+        .endif
+        | only this size stays enabled
         moveq   #COUNT - 1, d2
 2:      move.b  d2, d0
         add.b   #FIRST, d0
@@ -220,6 +271,14 @@ init:
         moveq   #1, d0
         move.l  d0, spParamData(a0)
         SLOT    9                       | sSetSRsrcState
+        beq     3f
+        | The older ROMs can only forget it.
+        move.b  d4, spSlot(a0)
+        move.b  d2, d0
+        add.b   #FIRST, d0
+        move.b  d0, spID(a0)
+        clr.b   51(a0)
+        SLOT    49                      | sDeleteSRTRec
 3:      dbra    d2, 2b
         lea     spSize + 8(sp), sp
 
@@ -247,6 +306,15 @@ init:
         clr.w   2(a4)                   | seStatus: all is well
         movem.l (sp)+, d1-d4/a0-a4
         rts
+        .ifdef  MACII
+        .macro  EARLYDEPTH id, w, h, t
+        EARLY   \w, \h
+        .byte   128 + early
+        .endm
+earlyDepths:
+        SIZES   EARLYDEPTH
+        .balign 2
+        .endif
 primaryEnd:
         .balign 4
 
@@ -308,9 +376,17 @@ open:
         move.b  d0, slot(a3)
         or.b    #0xf0, d0
         ror.l   #8, d0
+        move.l  d0, a0
+        add.l   #REGS, a0
+        move.l  a0, regs(a3)
+        .ifdef  MACII
+        move.b  slot(a3), d1
+        lsl.b   #4, d1
+        swap    d0
+        move.b  d1, d0
+        swap    d0
+        .endif
         move.l  d0, base(a3)
-        add.l   #REGS, d0
-        move.l  d0, regs(a3)
         move.w  #128, depth(a3)
         moveq   #0, d0
         move.b  dCtlSlotId(a4), d0
@@ -518,6 +594,28 @@ checkDepth:
         bhi     1f
         cmp.w   d0, d0
 1:      rts
+| The same, and not equal if the depth does not work in the size D1 now.
+checkRoom:
+        bsr     checkDepth
+        .ifdef  MACII
+        bne     1f
+        move.l  a0, -(sp)
+        moveq   #0, d2
+        move.w  d1, d2
+        sub.w   #FIRST, d2
+        lea     sizes + 7(pc), a0       | the last one there is room for
+        lea     (a0, d2.w * 8), a0
+        move.l  0x1a74.w, d2            | _QDOffscreen, or is there none?
+        cmp.l   0x107c.w, d2
+        bne     2f
+        subq.l  #1, a0
+2:      move.b  (a0), d2
+        move.l  (sp)+, a0
+        cmp.b   d2, d0
+        bhi     1f
+        cmp.w   d0, d0
+        .endif
+1:      rts
 | D0 = ID of a size, as a long word.
 checkSize:
         cmp.l   #FIRST, d0
@@ -529,7 +627,8 @@ checkSize:
 
 cSetMode:
         move.w  (a2), d0
-        bsr     checkDepth
+        move.w  size(a3), d1
+        bsr     checkRoom
         bne     bad
         tst.w   6(a2)
         bne     bad
@@ -660,13 +759,16 @@ cSetPreferred:
 | Another size, while the Mac runs
 cSwitch:
         move.w  (a2), d0
-        bsr     checkDepth
-        bne     bad
         tst.w   6(a2)
         bne     bad
         move.l  2(a2), d0
         bsr     checkSize
         bne     bad
+        move.w  d0, d1
+        move.w  (a2), d0
+        bsr     checkRoom
+        bne     bad
+        move.w  d1, d0
         move.l  a1, a4
         move.w  size(a3), d4            | the old one
         move.w  d0, size(a3)
@@ -823,7 +925,10 @@ find:
         cmp.w   d0, d0
 1:      rts
         .macro  ENTRY id, w, h, t
-        .word   \w, \h, \t, 0
+        MOST    \w, \h
+        EARLY   \w, \h
+        .word   \w, \h, \t
+        .byte   128 + early, 128 + most
         .endm
 sizes:  SIZES   ENTRY
 
@@ -868,7 +973,9 @@ sNext:
         move.w  2(a0), d0
         move.l  d0, 12(a2)
         move.l  #60 << 16, 16(a2)       | Hz
-        move.w  #128 + DEPTHS - 1, 20(a2)
+        moveq   #0, d0
+        move.b  7(a0), d0
+        move.w  d0, 20(a2)
         clr.l   22(a2)
         bra     good
 

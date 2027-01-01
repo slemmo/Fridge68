@@ -7,6 +7,7 @@ enum MacModel: UInt32, Codable, CaseIterable, Identifiable {
     case se = 5
     case seFDHD = 6
     case classic = 7
+    case ii = 12
     case se30 = 2
     case iisi = 8
     case iici = 3
@@ -22,6 +23,7 @@ enum MacModel: UInt32, Codable, CaseIterable, Identifiable {
         case .se: "Macintosh SE"
         case .seFDHD: "Macintosh SE FDHD"
         case .classic: "Macintosh Classic"
+        case .ii: "Macintosh II"
         case .se30: "Macintosh SE/30"
         case .iisi: "Macintosh IIsi"
         case .iici: "Macintosh IIci"
@@ -34,6 +36,7 @@ enum MacModel: UInt32, Codable, CaseIterable, Identifiable {
     var processor: String {
         switch self {
         case .plus, .se, .seFDHD, .classic: "68000 at 7.83 MHz"
+        case .ii: "68020 at 15.67 MHz, with 68881"
         case .se30: "68030 at 15.67 MHz, with 68882"
         case .iisi: processor(fpu: true)
         case .iici: "68030 at 25 MHz, with 68882"
@@ -50,7 +53,7 @@ enum MacModel: UInt32, Codable, CaseIterable, Identifiable {
         if self == .iisi { return "68030 at 20 MHz, " + (fpu ? "with 68882" : "without 68882") }
         return fpu ? "68040 at 25 MHz" : "68LC040 at 25 MHz, without floating point"
     }
-    var colour: Bool { self == .iisi || self == .iici || quadra }
+    var colour: Bool { self == .ii || self == .iisi || self == .iici || quadra }
     var quadra: Bool {
         switch self {
         case .quadra605, .quadra700, .quadra800, .quadra840av: true
@@ -63,17 +66,17 @@ enum MacModel: UInt32, Codable, CaseIterable, Identifiable {
     var videoInput: Bool { self == .quadra840av }
     var soundInput: Bool { self == .quadra840av }
     /// The built-in video of the IIci and IIsi has one size only, but they have
-    /// a slot for our graphics card.
+    /// a slot for our graphics card. The II has slots and no video of its own.
     var monitors: [MacMonitor] {
-        quadra ? MacMonitor.allCases : colour ? [.rgb13, .card] : []
+        quadra ? MacMonitor.allCases : self == .ii ? [.card] : colour ? [.rgb13, .card] : []
     }
     /// Takes 1.44 MB floppies.
-    var superDrive: Bool { self != .plus && self != .se }
+    var superDrive: Bool { self != .plus && self != .se && self != .ii }
     var maxFloppyDrives: Int { quadra ? 1 : 2 }
     var romKB: Int {
         switch self {
         case .plus: 128
-        case .se, .seFDHD, .se30: 256
+        case .se, .seFDHD, .ii, .se30: 256
         case .classic, .iisi, .iici: 512
         case .quadra605, .quadra700, .quadra800: 1024
         case .quadra840av: 2048
@@ -89,7 +92,7 @@ enum MacModel: UInt32, Codable, CaseIterable, Identifiable {
         switch self {
         case .plus, .se, .seFDHD, .classic: 4096
         case .iisi: 9216
-        case .se30, .iici: 8192
+        case .ii, .se30, .iici: 8192
         case .quadra605, .quadra700: 20480
         case .quadra800, .quadra840av: 32768
         }

@@ -23,6 +23,7 @@ typedef enum {
     FridgeModelQuadra700 = 9,
     FridgeModelQuadra605 = 10,
     FridgeModelQuadra840av = 11,
+    FridgeModelII = 12,
 } FridgeModel;
 
 typedef enum {
@@ -35,7 +36,8 @@ typedef enum {
     FridgeMonitorRGB21 = 5,       // 1152 x 870
     FridgeMonitorPortrait = 6,    // 640 x 870, grays
     // Fridge68's own graphics card in a slot, in place of the built-in video.
-    // Up to 2560 x 1440 in all depths. Also for the IIci and IIsi.
+    // Up to 2560 x 1440 in all depths. Also for the IIci and IIsi. The
+    // Macintosh II always has it.
     FridgeMonitorCard = 7,
 } FridgeMonitor;
 

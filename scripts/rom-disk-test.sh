@@ -1,6 +1,7 @@
 #!/bin/sh
 # Read and write a floppy and a SCSI disk through a ROM's own drivers.
 # Usage: scripts/rom-disk-test.sh ROM [ACCELERATE [DRIVES]]   (bring your own ROM; never commit it)
+# FRIDGE_OPTIONS: more options for the command line.
 # Needs m68k-linux-gnu binutils and python3.
 set -e
 cd "$(dirname "$0")/.."
@@ -24,7 +25,7 @@ for kind in $kinds; do
     # The 840AV takes two turns and a half for each side of an 800K track.
     case $(od -An -tx1 -N4 "$rom" | tr -d ' ') in 5bf10fd1) seconds=180 ;; esac
     [ $kind = scsi ] && disk="--hd 0=$t/b.img" || disk="--floppy $t/b.img"
-    out=$(target/release/fridge68 --rom "$rom" --ram $ram --accelerate ${2:-1} --write $disk --seconds $seconds --peek c0000,18 | grep '^0c0000')
+    out=$(target/release/fridge68 --rom "$rom" $FRIDGE_OPTIONS --ram $ram --accelerate ${2:-1} --write $disk --seconds $seconds --peek c0000,18 | grep '^0c0000')
     python3 - $kind "$sum" "$t/a.img" "$t/b.img" "$out" <<'P'
 import re, sys
 kind, sum_, a, b, out = sys.argv[1:]

@@ -1,8 +1,9 @@
-//! Motorola 68030 with its memory management unit, caches and a 68882, and the
-//! 68040, which has all of that on the chip.
+//! Motorola 68030 with its memory management unit, caches and a 68882, the 68040,
+//! which has all of that on the chip, and the 68020 with a 68881.
 //!
-//! One `Cpu` serves both, chosen at compile time by its number. What only the
-//! 68040 has is in `m040.rs`. What follows is about the 68030.
+//! One `Cpu` serves them all, chosen at compile time by its number. What only the
+//! 68040 has is in `m040.rs`, and the 68020 in `m020.rs`. What follows is about
+//! the 68030.
 //!
 //! Results are exact. Timing is a model: bus cycles take the time the machine
 //! gives them, caches hit and miss as on the chip, and internal work uses the
@@ -19,6 +20,7 @@ const FREE: i8 = -2;
 
 mod exec;
 mod fpu;
+mod m020;
 mod m040;
 mod mmu;
 mod pipeline;
@@ -161,7 +163,8 @@ struct Line {
 /// No long word starts here, so this never matches a fetch address.
 const NOWHERE: u32 = 1;
 
-/// `G` is 30 for the 68030 and 40 for the 68040.
+/// `G` is 20 for the 68020, 30 for the 68030 and 40 for the 68040.
+pub type M68020 = Cpu<20>;
 pub type M68030 = Cpu<30>;
 pub type M68040 = Cpu<40>;
 
@@ -243,6 +246,7 @@ impl<const G: u32> Default for Cpu<G> {
 }
 
 impl<const G: u32> Cpu<G> {
+    pub(crate) const M020: bool = G == 20;
     pub(crate) const M040: bool = G == 40;
 
     pub fn new() -> Self {
@@ -390,6 +394,13 @@ impl<const G: u32> Cpu<G> {
     /// `n` clocks of internal work on the 68030.
     #[inline(always)]
     fn clk<B: Bus32>(&mut self, bus: &mut B, n: u32) {
+        if G == 30 {
+            self.work(bus, n);
+        }
+    }
+    /// The same on the 68020 and the 68030.
+    #[inline(always)]
+    fn clk23<B: Bus32>(&mut self, bus: &mut B, n: u32) {
         if !Self::M040 {
             self.work(bus, n);
         }
@@ -416,7 +427,7 @@ impl<const G: u32> Cpu<G> {
     /// follows.
     #[inline(always)]
     fn link<B: Bus32>(&mut self, bus: &mut B, head: u32, n: u32, ends: i8) {
-        if Self::M040 {
+        if G != 30 {
             return;
         }
         let hidden = self.tail.min(head).min(n);
@@ -437,7 +448,7 @@ impl<const G: u32> Cpu<G> {
     #[inline(always)]
     fn has_read(&mut self, clocks: u64) {
         self.overlap = 0;
-        self.tail = if self.ends < 0 { 0 } else { self.ends as u32 + (clocks as u32).saturating_sub(2) };
+        self.tail = if self.ends < 0 || Self::M020 { 0 } else { self.ends as u32 + (clocks as u32).saturating_sub(2) };
     }
 
     // ---- data accesses ------------------------------------------------------------
@@ -610,6 +621,9 @@ impl<const G: u32> Cpu<G> {
         if Self::M040 {
             return self.refill4(bus, a);
         }
+        if Self::M020 {
+            return self.refill2(bus, a);
+        }
         let (i, w) = ((a >> 4 & 15) as usize, a >> 2 & 3);
         let tag = a & !0xff | self.s as u32;
         let on = self.cacr & 1 != 0;
@@ -685,6 +699,9 @@ impl<const G: u32> Cpu<G> {
             self.forget_code();
             return;
         }
+        if Self::M020 {
+            return self.set_cacr2(v);
+        }
         for (cache, v) in [(&mut self.icache, v), (&mut self.dcache, v >> 8)] {
             if v & 8 != 0 {
                 cache.iter_mut().for_each(|l| l.valid = 0);
@@ -734,6 +751,15 @@ impl<const G: u32> Cpu<G> {
                 2 => 10,
                 0xb => 12,
                 _ => 8,
+            },
+            0,
+        );
+        self.step2(
+            bus,
+            match format {
+                2 => 7,
+                0xb => 4,
+                _ => 5,
             },
             0,
         );
@@ -847,6 +873,7 @@ impl<const G: u32> Cpu<G> {
         self.set_mode(true, master);
         (self.t0, self.t1) = (false, false);
         self.link(bus, 0, 11, 0);
+        self.step2(bus, 8, 0);
         self.clk4(bus, 10);
         let pc = self.pc;
         let mut frame = |s: &mut Self, sr: u16, format: u32| -> R<()> {
@@ -895,7 +922,7 @@ impl<const G: u32> Cpu<G> {
         }
         let ok = match self.fetch(bus) {
             Ok(op) => {
-                self.enter(op);
+                self.enter(bus, op);
                 let done = self.exec(bus, op);
                 self.leave(bus);
                 done
@@ -913,7 +940,7 @@ impl<const G: u32> Cpu<G> {
         self.changed_flow = false;
         let ok = match self.fetch(bus) {
             Ok(op) => {
-                self.enter(op);
+                self.enter(bus, op);
                 let done = self.exec(bus, op);
                 self.leave(bus);
                 done
@@ -988,6 +1015,17 @@ impl<const G: u32> Cpu<G> {
                     0xa | 0xb => 58,
                     _ => 6,
                 },
+            );
+            self.step2(
+                bus,
+                match word >> 12 {
+                    1 => 4,
+                    9 => 11,
+                    0xa => 13,
+                    0xb => 20,
+                    _ => 9,
+                },
+                1,
             );
             match word >> 12 {
                 1 | 7 => self.longer(2, 10),

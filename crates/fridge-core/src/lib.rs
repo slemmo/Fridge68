@@ -50,4 +50,4 @@ pub use model::Model;
 pub use plus::MacPlus;
 pub use quadra::MacQuadra;
 pub use se::MacSe;
-pub use se30::MacSe30;
+pub use se30::{MacIi, MacSe30};

@@ -60,6 +60,12 @@ pub struct Card {
     dirty: bool,
     pub frames: u64,
     pub due: u64,
+
+    /// For a Macintosh II, whose QuickDraw uses 24-bit addresses: the screen's
+    /// memory is also at $s00000 in the slot, so that $Fss00000 finds it either
+    /// way. Nowhere in other Macs.
+    window: usize,
+    rom: &'static [u8; 0x4000],
 }
 
 impl Card {
@@ -81,9 +87,24 @@ impl Card {
             dirty: true,
             frames: 0,
             due: clock_hz / RATE,
+            window: VRAM,
+            rom: ROM,
         };
         c.reset();
         c
+    }
+    pub fn with_window(slot: u32, clock_hz: u64) -> Self {
+        Self { window: (slot as usize) << 20, rom: include_bytes!("card2.bin"), ..Self::new(slot, clock_hz) }
+    }
+    /// A place in the slot.
+    #[inline]
+    fn place(&self, addr: u32) -> usize {
+        let a = addr as usize & 0xff_ffff;
+        if (self.window..VRAM).contains(&a) {
+            a - self.window
+        } else {
+            a
+        }
     }
     /// The screen stays black until the Mac has chosen a size.
     pub fn reset(&mut self) {
@@ -147,12 +168,12 @@ impl Card {
 
     #[inline]
     pub fn read(&self, addr: u32, size: u32) -> u32 {
-        let a = addr as usize & 0xff_ffff;
+        let a = self.place(addr);
         if a + size as usize <= VRAM {
             return get(&self.vram, a, size);
         }
         if let Some(a) = a.checked_sub(0x100_0000 - ROM.len()) {
-            return if a + size as usize <= ROM.len() { get(ROM, a, size) } else { 0 };
+            return if a + size as usize <= ROM.len() { get(self.rom, a, size) } else { 0 };
         }
         let v = match a.wrapping_sub(VRAM) & !3 {
             0 => u32::from_be_bytes(*b"FR68"),
@@ -171,7 +192,7 @@ impl Card {
     /// changed the interrupt line.
     #[inline]
     pub fn write(&mut self, addr: u32, size: u32, v: u32) -> bool {
-        let a = addr as usize & 0xff_ffff;
+        let a = self.place(addr);
         if a + size as usize <= VRAM {
             put(&mut self.vram, a, size, v);
             self.dirty = true;
@@ -221,7 +242,7 @@ impl Card {
     }
 }
 
-state!(Card { slot, clock_hz, width, height, depth, colors, gamma, index, grays, palette, enabled, pending, dirty, frames, due; part vram });
+state!(Card { slot, clock_hz, width, height, depth, colors, gamma, index, grays, palette, enabled, pending, dirty, frames, due; part vram; skip window, rom });
 
 #[cfg(test)]
 mod tests {

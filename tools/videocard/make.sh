@@ -1,10 +1,10 @@
 #!/bin/sh
-# Assemble the declaration ROM: make.sh OUT
+# Assemble the declaration ROM: make.sh OUT [MACII]
 # Needs m68k-linux-gnu binutils and python3.
 set -e
 here=$(dirname "$0")
 t=$(mktemp -d)
-m68k-linux-gnu-as -m68020 --register-prefix-optional -o "$t/o" "$here/card.s"
+m68k-linux-gnu-as -m68020 --register-prefix-optional -o "$t/o" ${2:+--defsym $2=1} "$here/card.s"
 m68k-linux-gnu-objcopy -O binary "$t/o" "$t/bin"
 python3 - "$t/bin" "$1" <<'P'
 import struct, sys

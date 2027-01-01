@@ -185,3 +185,72 @@ fn manual_without_caches() {
         assert!((manual - 2.0..=manual + 1.0).contains(&got), "{name}: {got}, manual {manual}");
     }
 }
+
+/// The MC68020 User's Manual, section 8: its worked examples with the cache, and
+/// "cache case" times of single instructions. A NOP
+/// after each keeps them from overlapping.
+#[test]
+fn manual_of_the_68020() {
+    let time = |code: &[u16], cacr, cycle| {
+        round_with::<20>(&code.repeat(4), false, cacr, cycle) / 4.0 - round_with::<20>(&[], false, cacr, cycle) / 4.0
+    };
+    // The examples start after something without a write, here a NOP.
+    let example = [0x4e71, 0x22c4, 0xda84, 0x2511, 0xdc85, 0x4e71];
+    assert_eq!((time(&example, 1, 3), time(&example, 1, 4)), (12.0 + 4.0, 13.0 + 4.0));
+    let mut wrong = Vec::new();
+    for (name, code, clocks) in [
+        ("move.l d0,d1", &[0x2200u16][..], 2.0),
+        ("move.l (a0),d1", &[0x2210], 6.0),
+        ("move.l (a0)+,(a1)+", &[0x22d8], 7.0),
+        ("move.l 4(a0),4(a1)", &[0x2368, 4, 4], 8.0),
+        ("move.l $4000.l,d1", &[0x2239, 0, 0x4000], 6.0),
+        ("move.l #1,$5000.l", &[0x23fc, 0, 1, 0, 0x5000], 10.0),
+        ("move.w 5(a0,d1.w),d2", &[0x3430, 0x1005], 9.0),
+        ("move.l 5(a0,d1.w),d2, long form", &[0x2430, 0x1120, 5], 9.0),
+        ("move.l ([5,a0,d1.w],8),d2", &[0x2430, 0x1122, 5, 8], 18.0),
+        ("add.l (a0),d2", &[0xd490], 6.0),
+        ("add.l d1,(a1)", &[0xd391], 8.0),
+        ("addi.l #1,d2", &[0x0682, 0, 1], 6.0),
+        ("lsl.l #8,d2", &[0xe18a], 4.0),
+        ("asl.l #1,d2", &[0xe382], 8.0),
+        ("mulu.w d1,d2", &[0xc4c1], 27.0),
+        ("divs.l d1,d2", &[0x4c41, 0x2802], 92.0),
+        ("bra to the next", &[0x6000, 2], 6.0),
+        ("bne.b not taken; tst", &[0x4a80, 0x6602, 0x4e71], 2.0 + 6.0),
+        ("jmp 2(pc)", &[0x4efa, 2], 8.0),
+        ("lea 4(a0),a3", &[0x47e8, 4], 4.0),
+        ("pea 4(a0)", &[0x4868, 4], 7.0),
+        ("link a6,#-4; unlk a6", &[0x4e56, 0xfffc, 0x4e5e], 5.0 + 6.0 - 1.0),
+        ("movem.l (a0),d1-d4", &[0x4cd0, 0x1e], 2.0 + 8.0 + 16.0),
+        ("movem.l d1-d4,(a1)", &[0x48d1, 0x1e], 2.0 + 4.0 + 12.0),
+        ("btst #1,4(a0)", &[0x0828, 1, 4], 9.0),
+        ("bfextu (a0){4:8},d1", &[0xe9d0, 0x1108], 15.0),
+    ] {
+        let ours = time(&[code, &[0x4e71]].concat(), 1, 3) - 2.0;
+        if ours != clocks {
+            wrong.push(format!("{name}: {ours}, not {clocks}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    // Without the cache: its first two examples, which differ in where they start.
+    println!("{} {}", time(&example, 0, 3), time(&[&example[..], &[0x4e71]].concat(), 0, 3));
+}
+
+/// The MC68881, MC68881/MC68882 User's Manual, table 8-2: a row of instructions
+/// takes the sum, and other ones can run beside the end of it.
+#[test]
+fn manual_of_the_68881() {
+    let time = |code: &[u16]| round_with::<20>(code, false, 1, 3) - round_with::<20>(&[], false, 1, 3);
+    let (fadd, fmul, fnop) = ([0xf200, 0x0422], [0xf200, 0x0423], [0xf280, 0]);
+    // The fetch of the first word, which the cache saves, takes 3 of the clocks.
+    for (name, code, clocks) in [
+        ("fadd.x x2", &[fadd, fadd, fnop].concat()[..], 48.0 * 2.0 + 18.0),
+        ("fmul.x x2", &[fmul, fmul, fnop].concat(), 68.0 * 2.0 + 18.0),
+        ("fadd.s (a0)", &[&[0xf210, 0x4422], &fnop[..]].concat(), 69.0 + 2.0 + 18.0),
+        ("fmove.x fp0,(a1)", &[&[0xf211, 0x6800], &fnop[..]].concat(), 69.0 + 2.0 + 18.0),
+        // 30 clocks are free, and 15 x 2 fit in.
+        ("fadd.x + 15 x move.l d0,d3", &[&fadd[..], &[0x2600; 15], &fnop].concat(), 48.0 + 18.0),
+    ] {
+        assert_eq!(time(code), clocks, "{name}");
+    }
+}

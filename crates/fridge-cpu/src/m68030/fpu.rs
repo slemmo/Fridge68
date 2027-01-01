@@ -11,8 +11,9 @@ const Z: u32 = 1 << 26;
 const I: u32 = 1 << 25;
 const NAN: u32 = 1 << 24;
 
-/// First byte and size of the state frame of an idle 68882.
-const VERSION: u32 = 0x1f38;
+/// First byte of the state frames, and the sizes of an idle 68881's and 68882's.
+const VERSION: u32 = 0x1f;
+const IDLE: [u32; 2] = [0x18, 0x38];
 
 #[derive(Clone, Debug)]
 pub struct Fpu {
@@ -247,8 +248,57 @@ fn move_clocks(format: Option<u32>, wait: bool) -> Clocks {
     };
     Clocks { head, tail, total }
 }
+/// The 68881, table 8-2, less the same 3 clocks. It has no head, as it does not
+/// start anything beside a calculation. The processor is done after the start, the
+/// operand and the last answer (tables 8-9 to 8-11).
+fn clocks_68881(op: u32, format: Option<u32>) -> Clocks {
+    let register: u32 = match op {
+        0x01 | 0x03 => 55,
+        0x02 => 687,
+        0x04 => 107,
+        0x06 => 571,
+        0x08 => 545,
+        0x09 => 661,
+        0x0a => 403,
+        0x0c => 581,
+        0x0d => 693,
+        0x0e | 0x1d => 391,
+        0x0f => 473,
+        0x10 => 497,
+        0x11 | 0x12 => 567,
+        0x14 => 525,
+        0x15 | 0x16 => 581,
+        0x18 | 0x1a => 35,
+        0x19 => 607,
+        0x1c => 625,
+        0x1e => 45,
+        0x1f => 31,
+        0x20 => 103,
+        0x21 => 70,
+        0x22 | 0x28 => 51,
+        0x23 => 71,
+        0x24 => 69,
+        0x25 => 100,
+        0x26 => 41,
+        0x27 => 59,
+        0x30..=0x37 => 451,
+        _ => 33, // FMOVE, FCMP, FTST
+    };
+    let two = matches!(op, 0x20..=0x28 | 0x38);
+    let integer = register + if two { 29 } else { 27 };
+    let (total, processor) = match format {
+        None => (register, 18),
+        Some(0 | 4 | 6) => (integer, 37),
+        Some(1) => (integer - 8, 37),
+        Some(5) => (integer - 2, 43),
+        Some(2) => (integer - 4, 49),
+        _ => (register + if two { 808 } else { 810 }, 49),
+    };
+    Clocks { head: 0, tail: (total - 3).saturating_sub(processor), total: total - 3 }
+}
 /// FMOVE to memory, by format.
 const STORE: [u32; 8] = [110, 38, 50, 2006, 110, 44, 110, 2020];
+const STORE_68881: [u32; 8] = [97, 77, 69, 1999, 97, 83, 97, 2013];
 
 impl<const G: u32> Cpu<G> {
     fn no_coprocessor<T>(&mut self) -> R<T> {
@@ -261,7 +311,16 @@ impl<const G: u32> Cpu<G> {
         }
         self.overlap = 0;
         let wait = self.fpu.busy.saturating_sub(bus.processor_clocks());
-        self.work(bus, (wait as u32).next_multiple_of(10));
+        self.work(bus, Self::polled(wait as u32));
+    }
+    /// The processor asks again every 10 clocks. But a row of instructions on the
+    /// 68881 takes just the sum of their times.
+    fn polled(wait: u32) -> u32 {
+        if Self::M020 {
+            wait
+        } else {
+            wait.next_multiple_of(10)
+        }
     }
     fn idle_until<B: Bus32>(&mut self, bus: &mut B, until: u64) {
         let left = until.saturating_sub(self.instant(bus));
@@ -333,10 +392,9 @@ impl<const G: u32> Cpu<G> {
         let start = self.instant(bus).saturating_sub(bus_time as u64);
         let wait = self.fpu.busy.saturating_sub(start + c.head as u64);
         if wait != 0 {
-            // The processor asks again every 10 clocks.
-            self.work(bus, (wait as u32).next_multiple_of(10));
+            self.work(bus, Self::polled(wait as u32));
         }
-        self.clk(bus, c.total.saturating_sub(c.tail + bus_time));
+        self.clk23(bus, c.total.saturating_sub(c.tail + bus_time));
         self.fpu.busy = self.fpu.busy.max(bus.processor_clocks() + c.tail as u64);
     }
     /// Report an exception the previous instruction left behind.
@@ -367,7 +425,7 @@ impl<const G: u32> Cpu<G> {
                         let d = self.fetch(bus)? as i16 as u32;
                         let yes = self.fpu_condition(w)?;
                         // DBcc itself has the rest.
-                        self.clk(bus, 14);
+                        self.clk23(bus, 14);
                         self.dbcc(bus, op as usize & 7, yes, at.wrapping_add(d))
                     }
                     7 if matches!(op & 7, 2..=4) => {
@@ -377,7 +435,7 @@ impl<const G: u32> Cpu<G> {
                             3 => _ = self.fetch32(bus)?,
                             _ => {}
                         }
-                        self.clk(bus, 18);
+                        self.clk23(bus, 18);
                         if self.fpu_condition(w)? {
                             self.trap(Why::After(7))
                         } else {
@@ -390,7 +448,7 @@ impl<const G: u32> Cpu<G> {
                         }
                         self.fpu_ready()?;
                         let yes = self.fpu_condition(w)?;
-                        self.clk(bus, 16);
+                        self.clk23(bus, 16);
                         let ea = self.ea_as::<COPROCESSOR, B>(bus, op, 1)?;
                         self.store(bus, ea, 1, if yes { 0xff } else { 0 })
                     }
@@ -401,9 +459,9 @@ impl<const G: u32> Cpu<G> {
                 self.fpu_ready()?;
                 let at = self.pc;
                 let d = if k == 2 { self.fetch(bus)? as i16 as u32 } else { self.fetch32(bus)? };
-                self.clk(bus, 18);
+                self.clk23(bus, 18);
                 if self.fpu_condition(op)? {
-                    self.clk(bus, 2);
+                    self.clk23(bus, 2);
                     self.longer(1, 1);
                     self.jump(at.wrapping_add(d));
                 }
@@ -494,14 +552,16 @@ impl<const G: u32> Cpu<G> {
         if !allowed(op, CONTROL_ALT | 0x10) {
             return self.no_coprocessor();
         }
-        let size = if self.fpu.null { 4 } else { 4 + (VERSION & 0xff) };
+        let idle = IDLE[!Self::M020 as usize];
+        let size = if self.fpu.null { 4 } else { 4 + idle };
         let Ea::M(a, fc) = self.ea_as::<COPROCESSOR, B>(bus, op, size)? else { unreachable!() };
-        // 16 and 100 clocks, with the bus cycles.
-        self.clk(bus, if self.fpu.null { 13 } else { 100u32.saturating_sub(3 * size / 4) });
+        // 16 and 100 clocks, with the bus cycles; an idle 68881 takes 52.
+        let whole = if Self::M020 { 52u32 } else { 100 };
+        self.clk23(bus, if self.fpu.null { 13 } else { whole.saturating_sub(3 * size / 4) });
         if self.fpu.null {
             return self.wr(bus, a, fc, 4, 0);
         }
-        self.wr(bus, a, fc, 4, VERSION << 16)?;
+        self.wr(bus, a, fc, 4, (VERSION << 8 | idle) << 16)?;
         for i in (4..size).step_by(4) {
             // The last word holds the bus interface flags. Bit 27 is clear
             // while an exception waits to be reported.
@@ -545,8 +605,9 @@ impl<const G: u32> Cpu<G> {
             (a, fc)
         };
         let word = self.rd(bus, a, fc, 4)?;
-        // 21 and 105 clocks, with the bus cycles.
-        self.clk(bus, if word >> 24 == 0 { 18 } else { 105u32.saturating_sub(3 * (word >> 16 & 0xff) / 4) });
+        // 21 and 105 clocks, with the bus cycles; an idle 68881 takes 57.
+        let whole = if Self::M020 { 57u32 } else { 105 };
+        self.clk23(bus, if word >> 24 == 0 { 18 } else { whole.saturating_sub(3 * (word >> 16 & 0xff) / 4) });
         let size = if word >> 24 == 0 {
             self.fpu = Fpu { leave_to_software: self.fpu.leave_to_software, ..Fpu::default() };
             0
@@ -555,7 +616,8 @@ impl<const G: u32> Cpu<G> {
             let known = if Self::M040 {
                 word >> 24 == 0x41 && matches!(size, 0 | 0x30 | 0x60)
             } else {
-                word >> 24 == VERSION >> 8 && matches!(size, 0x18 | 0x38 | 0xb4 | 0xd4)
+                let sizes = if Self::M020 { [0x18, 0xb4] } else { [0x38, 0xd4] };
+                word >> 24 == VERSION && sizes.contains(&size)
             };
             if !known {
                 return self.trap(Why::Before(14));
@@ -591,7 +653,15 @@ impl<const G: u32> Cpu<G> {
                         return self.unimplemented(11, None);
                     }
                     if !Self::M040 {
-                        self.fpu_time(bus, Clocks { head: 10, tail: 0, total: 32 }, 0);
+                        self.fpu_time(
+                            bus,
+                            if Self::M020 {
+                                Clocks { head: 0, tail: 0, total: 26 }
+                            } else {
+                                Clocks { head: 10, tail: 0, total: 32 }
+                            },
+                            0,
+                        );
                     }
                     self.clk4(bus, 300);
                     let v = c.constant(code);
@@ -609,6 +679,7 @@ impl<const G: u32> Cpu<G> {
                     let format = (w >> 13 != 0).then_some(from);
                     let needed = self.fpu.target == to || format.is_none() && self.fpu.target == from as usize;
                     let mut t = match code {
+                        _ if Self::M020 => clocks_68881(code, format),
                         0 => move_clocks(format, needed || !matches!(c.prec, Prec::Ext)),
                         _ => clocks(code, format),
                     };
@@ -746,12 +817,17 @@ impl<const G: u32> Cpu<G> {
         // Table 8-1, less what `ea` takes: the processor works the address out
         // when the coprocessor asks for it.
         let more = match op >> 3 & 7 {
+            k if Self::M020 => match (k, op & 7) {
+                (3 | 4, _) => 6,
+                (6, _) | (7, 1 | 3) => 4,
+                _ => 2,
+            },
             2 => 1,
             3 | 4 => 4,
             7 if op & 7 == 1 => 2,
             _ => 0,
         };
-        self.clk(bus, more);
+        self.clk23(bus, more);
         match self.ea_as::<COPROCESSOR, B>(bus, op, size)? {
             Ea::M(a, fc) => {
                 self.operand = a;
@@ -834,8 +910,8 @@ impl<const G: u32> Cpu<G> {
             // The operand's bus cycles are still to come. Only the binary formats
             // can start beside a calculation, unless they need its result.
             let bus_time = if in_register { 2 } else { 3 * size.div_ceil(4) };
-            let total = STORE[format as usize] - bus_time;
-            let free = matches!(format, 1 | 2 | 5) && self.fpu.target != w as usize >> 7 & 7;
+            let total = if Self::M020 { STORE_68881 } else { STORE }[format as usize] - bus_time;
+            let free = !Self::M020 && matches!(format, 1 | 2 | 5) && self.fpu.target != w as usize >> 7 & 7;
             self.fpu_time(bus, Clocks { head: if free { total } else { 0 }, tail: 0, total }, 0);
         }
         if Self::M040 {
@@ -884,7 +960,8 @@ impl<const G: u32> Cpu<G> {
                 // 27 + 6n and 2 for a 68882, less a bus cycle for each.
                 _ => 29 + 3 * n,
             };
-            self.fpu_time(bus, Clocks { head: 6, tail: 0, total }, 0);
+            let (head, total) = if Self::M020 { (0, total - 2) } else { (6, total) };
+            self.fpu_time(bus, Clocks { head, tail: 0, total }, 0);
         }
         let mut place = match mode {
             0 | 1 => None,
@@ -942,7 +1019,7 @@ impl<const G: u32> Cpu<G> {
         }
         let n = list.count_ones();
         if matches!(mode, 3 | 4) {
-            self.clk(bus, 6);
+            self.clk23(bus, 6);
         }
         let (mut a, fc) = match mode {
             3 => (self.a[op as usize & 7], self.fcd()),
@@ -959,7 +1036,8 @@ impl<const G: u32> Cpu<G> {
                 pipeline::Time { address: 14 + 3 * n as u8, lead: 2, execute: 12 + 3 * n as u8, locked: true };
         } else {
             let total = if store { 39 + 16 * n } else { 37 + 22 * n } + if w & 0x800 != 0 { 14 } else { 0 };
-            self.fpu_time(bus, Clocks { head: 6, tail: 0, total }, 0);
+            let (head, total) = if Self::M020 { (0, total - 2) } else { (6, total) };
+            self.fpu_time(bus, Clocks { head, tail: 0, total }, 0);
         }
         for i in 0..8 {
             // Bit 7 is FP0, except that a predecrement list is reversed. FP0

@@ -1,8 +1,11 @@
-//! Macintosh SE/30.
+//! Macintosh SE/30, and the Macintosh II, whose chips it took over.
 //!
-//! Time is in clocks of the 15.6672 MHz processor: 704 to a scan line, 370
-//! lines to a frame.
+//! Time is in clocks of the 15.6672 MHz processor: 704 to a scan line of the
+//! SE/30, 370 lines to a frame. The II has no picture of its own, only slots for
+//! cards, and ours is always in one of them. Its 68020 has no memory management.
+//! Instead a chip, the AMU, can switch to the 24-bit addresses of old programs.
 
+use crate::card::Card;
 use crate::io::{self, Io};
 use crate::iwm::Drive;
 use crate::machine::{Machine, Picture, BLACK_ON_WHITE};
@@ -10,8 +13,10 @@ use crate::pace::{self, Pace};
 use crate::rtc::Rtc;
 use crate::scsi::Scsi;
 use crate::via::{self, Effect, Via};
+use fridge_cpu::m68030::Cpu;
 use fridge_cpu::state;
-use fridge_cpu::{Bus32, BusError, M68030};
+use fridge_cpu::state::{Loaded, Part, Reader, State};
+use fridge_cpu::{Bus32, BusError};
 
 pub const CLOCK_HZ: u64 = 15_667_200;
 pub const LINE: u64 = 704;
@@ -33,6 +38,7 @@ const SCC_RECOVERY: u64 = 35;
 /// How long an unanswered access lasts. The real time is not published.
 const BUS_TIMEOUT: u64 = 256;
 
+/// The end of a scan line, or the next picture of the card.
 const EV_LINE: usize = 0;
 const EV_VIA2: usize = 1;
 const EV_IO: usize = 2;
@@ -69,12 +75,28 @@ pub struct Se30Bus {
     level: u8,
     /// The Mac has switched itself off.
     pub powered_off: bool,
+
+    /// Only in a Macintosh II.
+    slots: Option<Box<Slots>>,
+    /// The AMU takes addresses to have 24 bits.
+    short: bool,
 }
 
-pub struct MacSe30 {
-    pub cpu: M68030,
+/// What a Macintosh II has in place of the SE/30's video.
+struct Slots {
+    card: Card,
+    /// Its interrupt line, as the GLUE last saw it.
+    line: u8,
+}
+const CARD_SLOT: u32 = 9;
+
+/// With a 68030 it is an SE/30, and with a 68020 a Macintosh II.
+pub struct MacGlue<const G: u32> {
+    pub cpu: Cpu<G>,
     pub bus: Se30Bus,
 }
+pub type MacSe30 = MacGlue<30>;
+pub type MacIi = MacGlue<20>;
 
 /// Sizes of the two banks for a total in megabytes.
 fn banks(mb: usize) -> Option<(usize, usize)> {
@@ -87,15 +109,23 @@ fn banks(mb: usize) -> Option<(usize, usize)> {
     })
 }
 
-impl MacSe30 {
+impl<const G: u32> MacGlue<G> {
+    const II: bool = G == 20;
+
     pub fn new(rom: Vec<u8>, ram_size: usize) -> Result<Self, String> {
+        let name = if Self::II { "II" } else { "SE/30" };
         if rom.len() != 0x4_0000 {
-            return Err(format!("a Macintosh SE/30 ROM is 256 KB, this file is {} KB", rom.len() / 1024));
+            return Err(format!("a Macintosh {name} ROM is 256 KB, this file is {} KB", rom.len() / 1024));
         }
-        let (a, _) = (ram_size & 0xf_ffff == 0)
-            .then(|| banks(ram_size >> 20))
+        let megabytes = ram_size >> 20;
+        let (a, _) = (ram_size & 0xf_ffff == 0 && (megabytes <= 8 || !Self::II))
+            .then(|| banks(megabytes))
             .flatten()
-            .ok_or("a Macintosh SE/30 takes 1, 2, 4, 5, 8, 16, 17, 20, 32, 64, 68, 80 or 128 MB of memory")?;
+            .ok_or(if Self::II {
+                "a Macintosh II takes 1, 2, 4, 5 or 8 MB of memory"
+            } else {
+                "a Macintosh SE/30 takes 1, 2, 4, 5, 8, 16, 17, 20, 32, 64, 68, 80 or 128 MB of memory"
+            })?;
         let mut bus = Se30Bus {
             now: 0,
             pace: Pace::default(),
@@ -118,17 +148,30 @@ impl MacSe30 {
             interrupt_switch: false,
             level: 0,
             powered_off: false,
+            slots: Self::II.then(|| Box::new(Slots { card: Card::with_window(CARD_SLOT, CLOCK_HZ), line: 0 })),
+            short: false,
         };
-        bus.due[EV_LINE] = LINE;
+        bus.due[EV_LINE] = bus.slots.as_ref().map_or(LINE, |s| s.card.due);
+        // Its own ROM knows only 800K floppies. With the SE/30's, which was sold as an
+        // upgrade together with new drives, it takes 1.44 MB ones.
+        if Self::II && bus.rom[..4] != [0x97, 0x22, 0x11, 0x36] {
+            bus.io.swim.iwm.drives.iter_mut().for_each(|d| d.superdrive = false);
+        }
         bus.map_memory();
         bus.reschedule();
-        let mut m = Self { cpu: M68030::new(), bus };
+        let mut m = Self { cpu: Cpu::new(), bus };
         m.cpu.reset(&mut m.bus);
         Ok(m)
     }
+    fn card(&self) -> Option<&Card> {
+        self.bus.slots.as_ref().map(|s| &s.card)
+    }
 }
 
-impl Machine for MacSe30 {
+impl<const G: u32> Machine for MacGlue<G>
+where
+    Self: State,
+{
     fn clock_hz(&self) -> u64 {
         CLOCK_HZ
     }
@@ -136,10 +179,10 @@ impl Machine for MacSe30 {
         self.bus.now
     }
     fn frames(&self) -> u64 {
-        self.bus.frames
+        self.card().map_or(self.bus.frames, |c| c.frames)
     }
     fn frame_clocks(&self) -> u64 {
-        LINE * LINES as u64
+        self.card().map_or(LINE * LINES as u64, |c| c.frame_clocks())
     }
     fn instructions(&self) -> u64 {
         self.cpu.instructions
@@ -151,8 +194,8 @@ impl Machine for MacSe30 {
         self.cpu.step(&mut self.bus);
     }
     fn run_frame(&mut self) {
-        let f = self.bus.frames;
-        while self.bus.frames == f {
+        let f = self.frames();
+        while self.frames() == f {
             self.cpu.step(&mut self.bus);
         }
     }
@@ -172,6 +215,9 @@ impl Machine for MacSe30 {
     }
 
     fn picture(&self) -> Picture<'_> {
+        if let Some(card) = self.card() {
+            return card.picture();
+        }
         Picture {
             width: WIDTH,
             height: HEIGHT,
@@ -180,6 +226,13 @@ impl Machine for MacSe30 {
             pixels: &self.bus.screen,
             palette: &BLACK_ON_WHITE,
         }
+    }
+    fn picture_changed(&mut self) -> bool {
+        self.bus.slots.as_mut().is_none_or(|s| s.card.changed())
+    }
+    /// The Macintosh II always has it.
+    fn install_card(&mut self) -> bool {
+        Self::II
     }
     fn audio(&mut self) -> &mut Vec<i16> {
         &mut self.bus.io.audio
@@ -219,8 +272,12 @@ impl Machine for MacSe30 {
     }
     fn ram_at_mut(&mut self, addr: u32) -> &mut [u8] {
         self.cpu.forget_data();
+        let addr = if self.bus.short { addr & 0xff_ffff } else { addr };
         let i = (addr as usize).min(self.bus.ram.len());
         &mut self.bus.ram[i..]
+    }
+    fn ram_at(&mut self, addr: u32) -> &[u8] {
+        self.ram_at_mut(addr)
     }
     fn pc(&self) -> u32 {
         self.cpu.pc
@@ -247,7 +304,7 @@ impl Machine for MacSe30 {
             c.a,
             c.mmu.tc,
             c.mmu.crp
-        )
+        ) + &self.card().map_or(String::new(), |c| format!("\n24-bit addresses {}, {}", self.bus.short, c.describe()))
     }
 }
 
@@ -327,7 +384,21 @@ impl Se30Bus {
         self.reschedule();
     }
 
+    /// The VIA sees a slot's line change, not that it is low.
+    fn card_changed(&mut self) {
+        let Some(s) = &mut self.slots else { return };
+        let line = s.card.slot_bit();
+        if line & !std::mem::replace(&mut s.line, line) != 0 {
+            self.via2.raise(via::IRQ_CA1);
+        }
+        self.reschedule();
+    }
     fn end_of_line(&mut self, at: u64) {
+        if let Some(s) = &mut self.slots {
+            s.card.event();
+            self.due[EV_LINE] = s.card.due;
+            return self.card_changed();
+        }
         let line = self.line as usize;
         if line < HEIGHT {
             // Taken to be as on the compact Macs: 1 selects the main screen.
@@ -376,13 +447,20 @@ impl Se30Bus {
         match write {
             Some(v) => match self.via2.write(reg, tick, v) {
                 Effect::PortA => self.map_memory(),
-                Effect::PortB => self.powered_off |= self.via2.port_b(0xff) & 4 == 0,
+                Effect::PortB => {
+                    let pins = self.via2.port_b(0xff);
+                    self.powered_off |= pins & 4 == 0;
+                    self.short = self.slots.is_some() && pins & 8 == 0;
+                }
                 _ => {}
             },
             None => {
-                let slots = 0x3f & !((self.video_irq as u8) << 5);
-                // PB3 low tells an SE/30 from a IIx; PB6 low is the speaker.
-                result = self.via2.read(reg, tick, 0xc0 | slots, 0xb7);
+                let (lines, pins) = match &self.slots {
+                    // PB3 low tells an SE/30 from a IIx; PB6 low is the speaker.
+                    None => ((self.video_irq as u8) << 5, 0xb7),
+                    Some(s) => (s.line, 0xbf),
+                };
+                result = self.via2.read(reg, tick, 0xff & !lines, pins);
             }
         }
         self.via2_changed();
@@ -480,6 +558,17 @@ impl Se30Bus {
         let r = addr >> 28;
         (r == 4 || self.overlay && r < 4).then_some(addr as usize & 0x3_ffff)
     }
+    /// What the AMU makes of an address with 24 bits.
+    #[inline(never)]
+    fn lengthen(&self, addr: u32) -> u32 {
+        let low = addr & 0xf_ffff;
+        match addr >> 20 & 15 {
+            n @ 0..8 => n << 20 | low,
+            8 => 0x4000_0000 | low,
+            15 => 0x5000_0000 | low,
+            slot => 0xf000_0000 | slot << 24 | low,
+        }
+    }
     /// Slot $E: 64 KB of video RAM in two places, and the declaration ROM.
     fn slot(&self, addr: u32) -> Option<Result<usize, usize>> {
         match addr >> 16 {
@@ -490,6 +579,11 @@ impl Se30Bus {
     }
     #[inline(never)]
     fn slow_read(&mut self, addr: u32, size: u32) -> Result<u32, BusError> {
+        if let Some(s) = self.slots.as_deref().filter(|s| s.card.here(addr)) {
+            let v = s.card.read(addr, size);
+            self.cpu(MEMORY);
+            return Ok(v);
+        }
         match addr >> 28 {
             0..=3 => {
                 self.pass(MEMORY);
@@ -503,7 +597,9 @@ impl Se30Bus {
                 Ok(v)
             }
             _ => {
-                let Some(place) = self.slot(addr) else { return self.unanswered().map(u32::from) };
+                let Some(place) = self.slot(addr).filter(|_| self.slots.is_none()) else {
+                    return self.unanswered().map(u32::from);
+                };
                 // The video ROM is a single byte-wide chip too.
                 self.pass(vram_time(size));
                 Ok(match place {
@@ -515,6 +611,13 @@ impl Se30Bus {
     }
     #[inline(never)]
     fn slow_write(&mut self, addr: u32, size: u32, data: u32) -> Result<(), BusError> {
+        if let Some(s) = self.slots.as_deref_mut().filter(|s| s.card.here(addr)) {
+            if s.card.write(addr, size, data) {
+                self.card_changed();
+            }
+            self.cpu(MEMORY);
+            return Ok(());
+        }
         match addr >> 28 {
             0..=4 => self.pass(MEMORY),
             5 => {
@@ -523,7 +626,9 @@ impl Se30Bus {
                 }
             }
             _ => {
-                let Some(place) = self.slot(addr) else { return self.unanswered().map(|_| ()) };
+                let Some(place) = self.slot(addr).filter(|_| self.slots.is_none()) else {
+                    return self.unanswered().map(|_| ());
+                };
                 self.pass(vram_time(size));
                 if let Ok(i) = place {
                     put(&mut self.vram, i, size, data);
@@ -552,6 +657,7 @@ pub(crate) fn put(m: &mut [u8], i: usize, size: u32, v: u32) {
 impl Bus32 for Se30Bus {
     #[inline]
     fn read(&mut self, addr: u32, size: u32, _fc: u8) -> Result<u32, BusError> {
+        let addr = if self.short { self.lengthen(addr) } else { addr };
         if let Some(i) = self.rom_index(addr) {
             self.cpu(MEMORY);
             return Ok(get(&self.rom, i, size));
@@ -566,6 +672,7 @@ impl Bus32 for Se30Bus {
     }
     #[inline]
     fn write(&mut self, addr: u32, size: u32, _fc: u8, data: u32) -> Result<(), BusError> {
+        let addr = if self.short { self.lengthen(addr) } else { addr };
         if addr < 0x4000_0000 && !self.overlay {
             if let Some(i) = self.ram_index(addr) {
                 self.cpu(MEMORY);
@@ -607,10 +714,32 @@ impl Bus32 for Se30Bus {
         self.via2.reset();
         self.overlay = true;
         self.video_irq = false;
+        self.short = false;
+        if let Some(s) = &mut self.slots {
+            s.card.reset();
+            s.line = 0;
+        }
         self.map_memory();
         self.via2_changed();
     }
 }
 
-state!(Se30Bus { now, pace, next, due, bank_a, flat, overlay, line, screen, building, frames, video_irq, scc_ready, io, via2, interrupt_switch, level, powered_off; part ram, vram; skip rom });
+state!(Se30Bus { now, pace, next, due, bank_a, flat, overlay, line, screen, building, frames, video_irq, scc_ready, io, via2, interrupt_switch, level, powered_off; part ram, vram; skip rom, slots, short });
 state!(MacSe30 { cpu, bus });
+state!(Slots { card, line });
+
+/// The SE/30's, and then what it does not have.
+impl State for MacIi {
+    fn save(&self, out: &mut Vec<u8>) {
+        self.cpu.save(out);
+        self.bus.save(out);
+        self.bus.slots.save_part(out);
+        self.bus.short.save(out);
+    }
+    fn load(&mut self, from: &mut Reader) -> Loaded {
+        self.cpu.load(from)?;
+        self.bus.load(from)?;
+        self.bus.slots.load_part(from)?;
+        self.bus.short.load(from)
+    }
+}

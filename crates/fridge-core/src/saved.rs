@@ -165,7 +165,8 @@ mod tests {
             bad[file.len() / 2] ^= 1;
             assert!(open(&bad).is_err());
             let mut with_card = build(sizes[0]);
-            if with_card.install_card() {
+            // The Macintosh II always has it.
+            if m != Model::Ii && with_card.install_card() {
                 assert!(open(&file).unwrap().load(&mut *with_card, 7).unwrap_err().contains("settings"));
             }
         }

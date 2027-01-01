@@ -330,7 +330,10 @@ impl Default for Pipeline {
 
 impl<const G: u32> Cpu<G> {
     #[inline(always)]
-    pub(super) fn enter(&mut self, op: u32) {
+    pub(super) fn enter<B: Bus32>(&mut self, bus: &mut B, op: u32) {
+        if Self::M020 {
+            self.enter2(bus, op);
+        }
         if Self::M040 {
             self.pipe.time = self.pipe.table[op as u16 as usize];
         }
