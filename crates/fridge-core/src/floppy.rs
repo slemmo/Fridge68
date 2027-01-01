@@ -1,5 +1,6 @@
 //! 400K, 800K, 720K and 1.44 MB disk images: raw sectors or DiskCopy 4.2.
 
+use crate::disk::bare_volume;
 use crate::gcr::{self, Track};
 use crate::mfm;
 use fridge_cpu::state;
@@ -35,6 +36,22 @@ impl Floppy {
                     return Err(format!("DiskCopy image of an unknown size ({} KB)", d / 1024));
                 }
                 (bytes[84..84 + d].to_vec(), bytes[84 + d..84 + d + t].to_vec(), Some(bytes[..84].to_vec()))
+            }
+            // A volume that was saved without the unused end of its disk. It is written
+            // back as a whole one.
+            n if n < 1_474_560 && bare_volume(&bytes) => {
+                let mut data = bytes;
+                let whole = if n < 819_200 { 819_200 } else { 1_474_560 };
+                data.resize(whole, 0);
+                // The spare volume header, one block before the end.
+                data.copy_within(1024..1536, whole - 1024);
+                (data, vec![], None)
+            }
+            n if bare_volume(&bytes) || bytes.starts_with(b"ER") => {
+                return Err(format!(
+                    "this is the image of a hard disk ({} MB), not of a floppy. Add it as a hard disk",
+                    n >> 20
+                ));
             }
             n => return Err(format!("not a 400K, 800K, 720K or 1.44 MB floppy image ({n} bytes)")),
         };
@@ -206,6 +223,17 @@ mod tests {
             }
             assert!(seen.iter().all(|&x| x));
         }
+    }
+
+    #[test]
+    fn short_volume() {
+        // As long as the image of Speedometer 4.02 that is around.
+        let mut file: Vec<u8> = (0..792_576).map(|i| (i * 13 >> 4) as u8).collect();
+        assert!(Floppy::from_file(file.clone()).is_err());
+        file[1024..1026].copy_from_slice(b"BD");
+        let out = Floppy::from_file(file.clone()).unwrap().to_file();
+        assert_eq!(out.len(), 819_200);
+        assert!(out[..file.len()] == file && out[818_176..818_688] == file[1024..1536]);
     }
 
     #[test]

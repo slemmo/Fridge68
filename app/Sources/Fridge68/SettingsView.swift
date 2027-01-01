@@ -427,6 +427,7 @@ private struct HardDiskPage: View {
                     emulator.configuration.mac.quadra
                         ? "Initialize a new disk with Drive Setup, which is on the Mac OS 8.1 CD in Utilities."
                         : "Initialize a new disk with Apple HD SC Setup, which is on the System 6 disk Utilities 1.")
+                Note("Images from Basilisk II and Mini vMac work too, if they hold an HFS volume.")
                 Note(
                     "A folder shows up as a hard disk in the emulated Mac, ready to use, and files can go both ways. "
                         + "If you add files to the folder while the Mac is running, drag its icon to the Mac's Trash. "

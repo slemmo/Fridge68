@@ -2,7 +2,7 @@
 
 use crate::states;
 use fridge_core::cdrom::{self, Cdrom};
-use fridge_core::disk::{Disk, FileDisk};
+use fridge_core::disk::{open_hard_disk, Disk};
 use fridge_core::floppy::Floppy;
 use fridge_core::folder::{self, FolderDisk};
 use fridge_core::machine::Picture;
@@ -210,7 +210,7 @@ impl Session {
             let disk: Box<dyn Disk> = if path.is_dir() {
                 Box::new(open_folder(path, *read_only, &config)?)
             } else {
-                Box::new(FileDisk::open(path, *read_only).map_err(|e| format!("{}: {e}", path.display()))?)
+                open_hard_disk(path, *read_only).map_err(|e| format!("{}: {e}", path.display()))?
             };
             mac.scsi().attach(*id, disk);
         }

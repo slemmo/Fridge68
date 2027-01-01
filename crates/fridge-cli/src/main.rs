@@ -2,7 +2,7 @@
 //! and keyboard and saves screenshots, which makes boots testable anywhere.
 
 use fridge_core::cdrom::{self, Cdrom};
-use fridge_core::disk::{Disk, FileDisk};
+use fridge_core::disk::{open_hard_disk, Disk};
 use fridge_core::floppy::Floppy;
 use fridge_core::folder::{self, FolderDisk};
 use fridge_core::machine::{Machine, Picture};
@@ -174,7 +174,7 @@ fn main() {
             let options = folder::Options { read_only: !write, ..Default::default() };
             Box::new(FolderDisk::open(path, options).unwrap_or_else(|e| fail(e)))
         } else {
-            Box::new(FileDisk::open(path, !write).unwrap_or_else(|e| fail(format!("{f}: {e}"))))
+            open_hard_disk(path, !write).unwrap_or_else(|e| fail(format!("{f}: {e}")))
         };
         mac.scsi().attach(*id, d);
     }

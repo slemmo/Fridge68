@@ -29,7 +29,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const DRIVER: &[u8] = include_bytes!("driver.bin");
 const DRIVER_AT: u32 = 64;
 /// The first block of the volume. driver.s has it too.
-const PART: u32 = 96;
+pub(crate) const PART: u32 = 96;
 const MAX_ITEMS: usize = 30_000;
 
 /// What the Finder and the system keep on every disk. These stay on the made-up
@@ -874,7 +874,34 @@ impl Disk for FolderDisk {
 
 /// Driver descriptor map, partition map and driver.
 fn partition_map(volume: u32) -> Vec<(u32, [u8; 512])> {
-    let driver = DRIVER.len() as u32;
+    in_front_of(volume, DRIVER)
+}
+/// The same for a volume that is no folder: with the icon of a hard disk.
+pub(crate) fn plain_partition_map(volume: u32) -> Vec<(u32, [u8; 512])> {
+    const SIDES: u32 = 0x8000_0001;
+    let mut icon = [0u32; 64];
+    icon[10] = !SIDES;
+    icon[11..21].fill(SIDES);
+    // A slot, and a light.
+    icon[15] |= 0x01ff_fff8;
+    (icon[17], icon[18]) = (SIDES | 0x3000_0000, SIDES | 0x3000_0000);
+    icon[21] = !SIDES;
+    // Feet, and the mask.
+    icon[22] = 0x1c00_0038;
+    for i in 0..32 {
+        icon[32 + i] = if (11..21).contains(&i) { !0 } else { icon[i] };
+    }
+    let mut code = DRIVER.to_vec();
+    // The first lines of icon.inc that are not empty, 6 from its start.
+    let folder = [0x0f, 0xfc, 0, 0, 0x08, 0x04, 0, 0];
+    let at = code.windows(8).position(|w| w == folder).expect("in icon.inc") - 24;
+    for (to, line) in code[at..].chunks_exact_mut(4).zip(icon) {
+        to.copy_from_slice(&line.to_be_bytes());
+    }
+    in_front_of(volume, &code)
+}
+fn in_front_of(volume: u32, code: &[u8]) -> Vec<(u32, [u8; 512])> {
+    let driver = code.len() as u32;
     let mut ddm = [0; 512];
     ddm[..4].copy_from_slice(&[b'E', b'R', 2, 0]);
     ddm[4..8].copy_from_slice(&(PART + volume).to_be_bytes());
@@ -883,7 +910,7 @@ fn partition_map(volume: u32) -> Vec<(u32, [u8; 512])> {
     ddm[22..26].copy_from_slice(&((driver / 512) << 16 | 1).to_be_bytes());
 
     let mut sum = 0u16;
-    for &b in DRIVER {
+    for &b in code {
         sum = sum.wrapping_add(b as u16).rotate_left(1);
     }
     let sum = if sum == 0 { 0xffff } else { sum as u32 };
@@ -912,7 +939,7 @@ fn partition_map(volume: u32) -> Vec<(u32, [u8; 512])> {
         b[48..48 + kind.len()].copy_from_slice(kind.as_bytes());
         out.push((i as u32 + 1, b));
     }
-    for (i, b) in DRIVER.chunks_exact(512).enumerate() {
+    for (i, b) in code.chunks_exact(512).enumerate() {
         out.push((DRIVER_AT + i as u32, b.try_into().unwrap()));
     }
     out

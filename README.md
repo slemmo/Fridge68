@@ -6,6 +6,14 @@ speed or as fast as the host allows. This is early work: so far it emulates the
 Mac Plus, SE, SE FDHD, Classic, II, SE/30, IIsi and IIci, and the
 Quadra 605, 700, 800 and 840AV with Mac OS 8.1.
 
+## Disk images
+
+- Floppies: 400K, 800K, 720K and 1.44 MB, raw or DiskCopy 4.2. An HFS volume that
+  is a little shorter is filled out, and written back as a whole floppy.
+- Hard disks: whole disks as they are, and images with only an HFS volume, as
+  Basilisk II and Mini vMac use. Those get our own driver in front, which is not
+  written to the file.
+
 ## State
 
 - **68000**: matches all 317,500 [SingleStepTests](https://github.com/SingleStepTests/m68000)
