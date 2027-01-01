@@ -12,6 +12,11 @@
 //! A bus fault restarts the faulted instruction. Its completed accesses are
 //! remembered and not repeated, so handlers see the same bus as on the chip.
 
+/// Tails of accesses that the address step does not make: waits don't hide. With
+/// `FREE` the data cache answers at once.
+const NEVER: i8 = -1;
+const FREE: i8 = -2;
+
 mod exec;
 mod fpu;
 mod m040;
@@ -195,6 +200,13 @@ pub struct Cpu<const G: u32> {
     operand: u32,
     /// Internal clocks that run beside the last bus cycle.
     overlap: u32,
+    /// The same for the end of the last address step or write, which only the head
+    /// of what follows can use. `ends`: the tail that the manual gives for the
+    /// access to come, or `NEVER` or `FREE`.
+    tail: u32,
+    ends: i8,
+    /// Only one long word has been fetched since a jump.
+    cold: bool,
     pipe: pipeline::Pipeline,
 
     why: Why,
@@ -258,6 +270,9 @@ impl<const G: u32> Cpu<G> {
             hold: 0,
             operand: 0,
             overlap: 0,
+            tail: 0,
+            ends: 0,
+            cold: false,
             pipe: Default::default(),
             why: Why::None,
             undo: Default::default(),
@@ -389,6 +404,36 @@ impl<const G: u32> Cpu<G> {
         }
     }
 
+    /// A step of an instruction on the 68030, as in section 11 of the user's manual:
+    /// `n` clocks besides its bus cycles. The first ones, its `head`, can pass
+    /// beside the end of the step before. `ends` is the tail of an access that
+    /// follows.
+    #[inline(always)]
+    fn link<B: Bus32>(&mut self, bus: &mut B, head: u32, n: u32, ends: i8) {
+        if Self::M040 {
+            return;
+        }
+        let hidden = self.tail.min(head).min(n);
+        self.tail = if n <= head { self.tail - hidden } else { 0 };
+        self.ends = ends;
+        self.work(bus, n - hidden);
+    }
+    /// The data cache had it. With a tail that saves a clock, and is shorter.
+    #[inline(always)]
+    fn hit<B: Bus32>(&mut self, bus: &mut B) {
+        if self.ends == FREE {
+            return;
+        }
+        self.work(bus, if self.ends > 0 { 1 } else { 2 });
+        self.tail = (self.ends - 1).max(0) as u32;
+    }
+    /// A read from memory is over, which took this long.
+    #[inline(always)]
+    fn has_read(&mut self, clocks: u64) {
+        self.overlap = 0;
+        self.tail = if self.ends < 0 { 0 } else { self.ends as u32 + (clocks as u32).saturating_sub(2) };
+    }
+
     // ---- data accesses ------------------------------------------------------------
 
     #[cold]
@@ -409,20 +454,25 @@ impl<const G: u32> Cpu<G> {
         if cached {
             let l = &self.dcache[i];
             if l.tag == tag && l.valid >> w & 1 != 0 {
-                return Ok(l.data[w as usize] >> (8 * (4 - sz - (a & 3))) & mask(sz));
+                let v = l.data[w as usize] >> (8 * (4 - sz - (a & 3))) & mask(sz);
+                self.hit(bus);
+                return Ok(v);
             }
         }
         let bad = Fault { addr: a, fc: f, size: sz as u8, write: false, locked, fetch: false, atc: false, data: 0 };
         // A read that locks the bus must be allowed to write as well.
         let Ok((p, ci)) = self.translate(bus, a, f, locked) else { return self.fault(bad) };
+        let before = bus.now();
         if cached && !ci && self.cacr & 0x200 == 0 && bus.cacheable(p) {
             if self.cacr & 0x1000 != 0 {
                 if let Some(data) = bus.read_burst(p & !15, f) {
                     self.dcache[i] = Line { tag, valid: 15, data };
+                    self.has_read(bus.now() - before);
                     return Ok(data[w as usize] >> (8 * (4 - sz - (a & 3))) & mask(sz));
                 }
             }
             let Ok(v) = bus.read(p & !3, 4, f) else { return self.fault(bad) };
+            self.has_read(bus.now() - before);
             let l = &mut self.dcache[i];
             if l.tag != tag {
                 l.tag = tag;
@@ -433,7 +483,10 @@ impl<const G: u32> Cpu<G> {
             return Ok(v >> (8 * (4 - sz - (a & 3))) & mask(sz));
         }
         match bus.read(p, sz, f) {
-            Ok(v) => Ok(v),
+            Ok(v) => {
+                self.has_read(bus.now() - before);
+                Ok(v)
+            }
             Err(_) => self.fault(bad),
         }
     }
@@ -446,7 +499,8 @@ impl<const G: u32> Cpu<G> {
         let Ok((p, ci)) = self.translate(bus, a, f, true) else { return self.fault(bad) };
         let before = bus.now();
         let done = bus.write(p, sz, f, v);
-        self.overlap = (bus.now() - before) as u32;
+        self.overlap = 0;
+        self.tail = self.ends.max(0) as u32 + ((bus.now() - before) as u32).saturating_sub(2);
         if done.is_err() {
             return self.fault(bad);
         }
@@ -556,6 +610,7 @@ impl<const G: u32> Cpu<G> {
         if on {
             let l = &self.icache[i];
             if l.tag == tag && l.valid >> w & 1 != 0 {
+                self.cold = false;
                 self.hold = l.data[w as usize];
                 self.hold_addr = a & !3;
                 return Ok(());
@@ -575,6 +630,12 @@ impl<const G: u32> Cpu<G> {
         // Words that follow are fetched beside earlier work. After a jump there is
         // nothing to do until the first one has come.
         let jumped = self.hold_addr == NOWHERE;
+        if jumped {
+            self.tail = 0;
+        }
+        // The rest of the first instruction there has to be waited for as well.
+        let waits = jumped || self.cold && a != self.start;
+        self.cold = jumped;
         let (i, w) = ((a >> 4 & 15) as usize, a >> 2 & 3);
         let tag = a & !0xff | self.s as u32;
         let fill = fill && !ci && bus.cacheable(p);
@@ -588,7 +649,7 @@ impl<const G: u32> Cpu<G> {
             }
         }
         let Ok(v) = bus.read(p & !3, 4, f) else { return self.fault(bad) };
-        self.overlap = if jumped { 0 } else { (bus.now() - before) as u32 };
+        self.overlap = if waits { 0 } else { (bus.now() - before) as u32 };
         if fill {
             let l = &mut self.icache[i];
             if l.tag != tag {
@@ -659,7 +720,17 @@ impl<const G: u32> Cpu<G> {
         self.f_start = self.f;
         self.set_mode(true, self.m);
         (self.t0, self.t1) = (false, false);
-        self.clk(bus, 8);
+        // 18 clocks with 5 bus cycles, or 22 for the longer frame.
+        self.link(
+            bus,
+            0,
+            match format {
+                2 => 10,
+                0xb => 12,
+                _ => 8,
+            },
+            0,
+        );
         self.clk4(bus, 16);
         for &(sz, v) in extra {
             self.push_raw(bus, sz, v)?;
@@ -670,6 +741,7 @@ impl<const G: u32> Cpu<G> {
         self.go(bus, vector)
     }
     fn go<B: Bus32>(&mut self, bus: &mut B, vector: u8) -> R<()> {
+        self.ends = NEVER;
         let to = self.read_raw(bus, self.vbr.wrapping_add((vector as u32) << 2), fc::SUPER_DATA, 4, false)?;
         self.jump(to);
         Ok(())
@@ -768,7 +840,7 @@ impl<const G: u32> Cpu<G> {
         let (sr, master) = (self.sr(), self.m);
         self.set_mode(true, master);
         (self.t0, self.t1) = (false, false);
-        self.clk(bus, 14);
+        self.link(bus, 0, 11, 0);
         self.clk4(bus, 10);
         let pc = self.pc;
         let mut frame = |s: &mut Self, sr: u16, format: u32| -> R<()> {
@@ -861,6 +933,7 @@ impl<const G: u32> Cpu<G> {
 
     fn rte<B: Bus32>(&mut self, bus: &mut B) -> R<()> {
         loop {
+            self.link(bus, 1, 4, NEVER);
             let sp = self.a[7];
             let f = fc::SUPER_DATA;
             let sr = self.rd(bus, sp, f, 2)?;
@@ -899,7 +972,17 @@ impl<const G: u32> Cpu<G> {
             }
             self.a[7] = sp.wrapping_add(size);
             self.set_sr(sr as u16);
-            self.clk(bus, 10);
+            // The rest of 18 clocks with 4 reads, 26 with 7 or 76 with 25, of which
+            // we leave some out.
+            self.clk(
+                bus,
+                match word >> 12 {
+                    1 => 0,
+                    9 => 14,
+                    0xa | 0xb => 58,
+                    _ => 6,
+                },
+            );
             match word >> 12 {
                 1 | 7 => self.longer(2, 10),
                 3 => self.longer(1, 7),

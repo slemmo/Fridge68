@@ -86,6 +86,8 @@ struct Walk {
     descriptor: u32,
     phys: u32,
     inhibit: bool,
+    /// Besides the bus cycles.
+    clocks: u32,
 }
 
 impl<const G: u32> Cpu<G> {
@@ -118,11 +120,20 @@ impl<const G: u32> Cpu<G> {
     #[cold]
     fn translate_slowly<B: Bus32>(&mut self, bus: &mut B, addr: u32, f: u8, write: bool) -> Result<(u32, bool), ()> {
         let w = self.walk(bus, addr, f, write, 7, true);
+        self.searched(bus, &w);
         self.remember(addr, f, &w);
         if w.status & (psr::BUS | psr::LIMIT | psr::SUPER | psr::INVALID) != 0 || write && w.status & psr::WRITE != 0 {
             return Err(());
         }
         Ok((w.phys, w.inhibit))
+    }
+    /// The clocks of a table search besides its bus cycles, which have passed.
+    /// Put together from the table in section 11.7 of the user's manual: 23, and 3
+    /// for each short descriptor, 4 for a long one or 2 if it is the last, and 2
+    /// less with a table for the function code.
+    fn searched<B: Bus32>(&mut self, bus: &mut B, w: &Walk) {
+        (self.overlap, self.tail) = (0, 0);
+        self.clk(bus, 23 + w.clocks);
     }
     fn remember(&mut self, addr: u32, f: u8, w: &Walk) {
         let (i, key) = self.mmu.slot(addr, f);
@@ -162,7 +173,9 @@ impl<const G: u32> Cpu<G> {
         let mut level = 0;
         loop {
             // `table` holds descriptors of kind `dt`.
+            let mut clocks = if dt == 3 { 4 } else { 3 };
             let (index, indirect) = if by_function {
+                clocks -= 2;
                 by_function = false;
                 (Some(f as u32), false)
             } else if let Some(bits) = fields.next() {
@@ -186,6 +199,7 @@ impl<const G: u32> Cpu<G> {
             let at = table.wrapping_add(index.unwrap_or(0) * if long { 8 } else { 4 });
             level += 1;
             out.descriptor = at;
+            out.clocks += clocks;
             let Ok(d0) = bus.read(at, 4, fc::SUPER_DATA) else {
                 out.status |= psr::BUS | psr::INVALID;
                 break;
@@ -214,6 +228,7 @@ impl<const G: u32> Cpu<G> {
                 }
                 level += 1;
                 out.descriptor = at;
+                out.clocks += if kind == 3 { 2 } else { 3 };
                 self.page_descriptor(bus, at, kind == 3, write, update, f, rest(used), &mut out);
                 break;
             }
@@ -224,6 +239,9 @@ impl<const G: u32> Cpu<G> {
                 out.status |= psr::SUPER;
             }
             if kind == 1 {
+                if long && out.clocks >= 2 {
+                    out.clocks -= 2;
+                }
                 // A page, perhaps before all index fields were used.
                 if long
                     && fields.next().is_some_and(|bits| {
@@ -242,9 +260,12 @@ impl<const G: u32> Cpu<G> {
                 self.finish_page(bus, at, d0, d1, write, update, rest(used), &mut out);
                 break;
             }
-            if update && d0 & 8 == 0 && bus.write(at, 4, fc::SUPER_DATA, d0 | 8).is_err() {
-                out.status |= psr::BUS | psr::INVALID;
-                break;
+            if update && d0 & 8 == 0 {
+                out.clocks += 2;
+                if bus.write(at, 4, fc::SUPER_DATA, d0 | 8).is_err() {
+                    out.status |= psr::BUS | psr::INVALID;
+                    break;
+                }
             }
             limited = long;
             limit = d0;
@@ -339,26 +360,31 @@ impl<const G: u32> Cpu<G> {
             return self.illegal_f();
         }
         let w = self.fetch(bus)?;
-        self.clk(bus, 8);
         match w >> 13 {
             0 | 2 | 3 => self.pmove(bus, op, w),
             1 => {
                 let mode = w >> 10 & 7;
                 if mode == 1 {
                     self.mmu.flush();
+                    self.link(bus, 0, 12, 0);
                     return Ok(());
                 }
+                // Longer if the function code is in SFC or DFC.
+                let more = if w & 0x1f < 2 { 4 } else { 0 };
                 if mode == 0 {
                     // PLOAD
                     let f = self.mmu_fc(w)?;
                     let a = self.mmu_ea(bus, op)?;
+                    self.link(bus, 0, 8 + more, 0);
                     let r = self.walk(bus, a, f, w & 0x200 == 0, 7, true);
+                    self.searched(bus, &r);
                     self.remember(a, f, &r);
                     return Ok(());
                 }
                 let f = self.mmu_fc(w)? as u64;
                 let m = (w >> 5 & 7) as u64;
                 let page = if mode & 2 != 0 { Some((self.mmu_ea(bus, op)? >> self.mmu.shift) as u64) } else { None };
+                self.link(bus, 0, 16 + more, 0);
                 for e in self.mmu.atc.iter_mut() {
                     if (e.key ^ f) & m == 0 && page.is_none_or(|p| e.key >> 3 == p) {
                         *e = EMPTY;
@@ -370,6 +396,7 @@ impl<const G: u32> Cpu<G> {
                 let f = self.mmu_fc(w)?;
                 let a = self.mmu_ea(bus, op)?;
                 let (level, write) = (w >> 10 & 7, w & 0x200 == 0);
+                self.link(bus, 0, 22, 0);
                 if self.mmu.transparent(a, f, write).is_some() {
                     self.mmu.psr = psr::TRANSPARENT;
                     return Ok(());
@@ -387,6 +414,8 @@ impl<const G: u32> Cpu<G> {
                     return Ok(());
                 }
                 let r = self.walk(bus, a, f, write, level, false);
+                // 88 for six long descriptors.
+                self.clk(bus, 20 + r.clocks);
                 self.mmu.psr = r.status;
                 if w & 0x100 != 0 {
                     self.a[w as usize >> 5 & 7] = r.descriptor;
@@ -400,7 +429,8 @@ impl<const G: u32> Cpu<G> {
         if !super::exec::allowed(op, super::exec::CONTROL_ALT) {
             return self.illegal_f();
         }
-        match self.ea(bus, op, 4)? {
+        self.link(bus, 2, 2, 0);
+        match self.ea_as::<{ super::exec::CALCULATE }, B>(bus, op, 4)? {
             Ea::M(a, _) => Ok(a),
             _ => self.illegal_f(),
         }
@@ -409,6 +439,17 @@ impl<const G: u32> Cpu<G> {
         let a = self.mmu_ea(bus, op)?;
         let f = self.fcd();
         let (to_memory, keep_atc) = (w & 0x200 != 0, w & 0x100 != 0);
+        // Without the operand's cycles.
+        let n = match (w >> 10, to_memory) {
+            (2 | 3, true) => 6,
+            (2 | 3, false) => 10,
+            (0x12 | 0x13, true) => 0,
+            (0x12 | 0x13, false) => 8,
+            (_, true) => 2,
+            (0x18, false) => 4,
+            _ => 12,
+        };
+        self.link(bus, if n == 2 { 2 } else { 0 }, n, if to_memory { 0 } else { super::NEVER });
         match w >> 10 {
             r @ (2 | 3) => {
                 let i = r as usize - 2;
@@ -428,6 +469,7 @@ impl<const G: u32> Cpu<G> {
                 }
                 self.mmu.tc = v & 0x83ff_ffff;
                 if v >> 31 != 0 {
+                    self.clk(bus, 24);
                     let fields = [v >> 12 & 15, v >> 8 & 15, v >> 4 & 15, v & 15];
                     let bits: u32 = fields.iter().take_while(|&&n| n != 0).sum();
                     if v >> 23 & 1 == 0 || fields[0] == 0 || (v >> 20 & 15) + (v >> 16 & 15) + bits != 32 {

@@ -15,14 +15,15 @@
 use fridge_cpu::m68030::Cpu;
 use fridge_cpu::{Bus32, BusError};
 
-struct Ram(Vec<u8>, u64);
+/// Memory, the time, and the clocks of a bus cycle.
+struct Ram(Vec<u8>, u64, u64);
 impl Bus32 for Ram {
     fn read(&mut self, a: u32, n: u32, _: u8) -> Result<u32, BusError> {
-        self.1 += 3;
+        self.1 += self.2;
         Ok(self.cached_read(a, n))
     }
     fn write(&mut self, a: u32, n: u32, _: u8, v: u32) -> Result<(), BusError> {
-        self.1 += 3;
+        self.1 += self.2;
         self.cached_write(a, n, v);
         Ok(())
     }
@@ -50,10 +51,10 @@ impl Bus32 for Ram {
 
 /// Clocks for one round of `body` and a DBRA, or of `body` alone if it loops.
 fn round<const G: u32>(body: &[u16], loops: bool) -> f64 {
-    round_with::<G>(body, loops, if G == 40 { 0x8000_8000 } else { 0x101 })
+    round_with::<G>(body, loops, if G == 40 { 0x8000_8000 } else { 0x101 }, 3)
 }
-fn round_with<const G: u32>(body: &[u16], loops: bool, cacr: u32) -> f64 {
-    let mut b = Ram(vec![0; 0x10000], 0);
+fn round_with<const G: u32>(body: &[u16], loops: bool, cacr: u32, cycle: u64) -> f64 {
+    let mut b = Ram(vec![0; 0x10000], 0, cycle);
     b.cached_write(0, 4, 0x8000);
     b.cached_write(4, 4, 0x1000);
     let mut code = body.to_vec();
@@ -94,10 +95,10 @@ fn loops() {
         ("move.l d0,d1", &[0x2200], false, 8.0, 4.0),
         ("4 x move.l d0,d1", &[0x2200, 0x2200, 0x2200, 0x2200], false, 14.0, 7.0),
         ("add.l d1,d2 x4", &[0xd481, 0xd481, 0xd481, 0xd481], false, 14.0, 7.0),
-        ("move.l (a0),d1", &[0x2210], false, 9.0, 4.0),
+        ("move.l (a0),d1", &[0x2210], false, 10.0, 4.0),
         ("move.l (a0)+,(a1)+", &[0x22d8], false, 12.0, 5.0),
-        ("move.l d0,(a1)", &[0x2280], false, 9.0, 4.0),
-        ("jsr (a2) + rts", &[0x4e92], false, 25.0, 11.0),
+        ("move.l d0,(a1)", &[0x2280], false, 8.0, 4.0),
+        ("jsr (a2) + rts", &[0x4e92], false, 31.0, 11.0),
         ("mulu.w d1,d2", &[0xc4c1], false, 34.0, 17.0),
         ("muls.w d1,d2", &[0xc5c1], false, 34.0, 19.0),
         ("divu.w d1,d3", &[0x7607, 0x86c1], false, 52.0, 31.0),
@@ -105,9 +106,9 @@ fn loops() {
         ("lsl.l #8,d2", &[0xe18a], false, 10.0, 5.0),
         ("lsl.l d1,d2", &[0xe3aa], false, 12.0, 6.0),
         ("lea 4(a0),a3", &[0x47e8, 4], false, 10.0, 5.0),
-        ("tst.b (a0); bne not taken", &[0x4a10, 0x6602, 0x4e71], false, 15.0, 6.0),
+        ("tst.b (a0); bne not taken", &[0x4a10, 0x6602, 0x4e71], false, 16.0, 6.0),
         ("btst #3,d2", &[0x0802, 3], false, 10.0, 4.0),
-        ("movem.l (a0),d1-d4", &[0x4cd0, 0x1e], false, 23.0, 10.0),
+        ("movem.l (a0),d1-d4", &[0x4cd0, 0x1e], false, 32.0, 10.0),
         (
             "fadd.x fp0,fp1, one after the other",
             &[0xf200, 0x00a2, 0xf200, 0x00a2, 0xf200, 0x00a2, 0xf200, 0x00a2],
@@ -119,7 +120,7 @@ fn loops() {
         ("fmul.x fp0,fp1", &[0xf200, 0x00a3], false, 64.0, 9.0),
         ("fadd.s (a0),fp1", &[0xf210, 0x44a2], false, 43.0, 7.0),
         ("fadd.x (a0),fp1", &[0xf210, 0x48a2], false, 39.0, 8.0),
-        ("fmove.x fp1,(a1)", &[0xf211, 0x6880], false, 55.0, 13.0),
+        ("fmove.x fp1,(a1)", &[0xf211, 0x6880], false, 57.0, 13.0),
         (
             "fdiv.x fp0,fp1; 9 x move.l",
             &[0xf200, 0x00a0, 0x2200, 0x2200, 0x2200, 0x2200, 0x2200, 0x2200, 0x2200, 0x2200, 0x2200],
@@ -127,11 +128,11 @@ fn loops() {
             92.0,
             41.0,
         ),
-        ("move.l a0,a3; move.l (a3),d1", &[0x2648, 0x2213], false, 11.0, 7.0),
-        ("move.l a0,a3; another; move.l (a3),d1", &[0x2648, 0x2400, 0x2213], false, 13.0, 7.0),
-        ("lea (a0),a3; move.l (a3),d1", &[0x47d0, 0x2213], false, 12.0, 5.0),
+        ("move.l a0,a3; move.l (a3),d1", &[0x2648, 0x2213], false, 12.0, 7.0),
+        ("move.l a0,a3; another; move.l (a3),d1", &[0x2648, 0x2400, 0x2213], false, 14.0, 7.0),
+        ("lea (a0),a3; move.l (a3),d1", &[0x47d0, 0x2213], false, 14.0, 5.0),
         ("move.l 4(a0),4(a1)", &[0x2368, 4, 4], false, 12.0, 5.0),
-        ("move.l (a0,d1.l),d2", &[0x2430, 0x1800], false, 12.0, 7.0),
+        ("move.l (a0,d1.l),d2", &[0x2430, 0x1800], false, 14.0, 7.0),
         ("swap; ext", &[0x4842, 0x48c2], false, 14.0, 6.0),
     ] {
         assert_eq!((round::<30>(code, own), round::<40>(code, own)), (clocks_030, clocks_040), "{name}");
@@ -142,8 +143,45 @@ fn loops() {
 /// the work.
 #[test]
 fn outside_the_cache() {
-    let time = |body: &[u16]| round_with::<30>(body, false, 0);
+    let time = |body: &[u16]| round_with::<30>(body, false, 0, 3);
     assert_eq!(time(&[]), 9.0);
     assert_eq!(time(&[0x2200, 0x2200, 0x2200, 0x2200]), 17.0);
     assert_eq!(time(&[0x6002, 0x4e71, 0x6002, 0x4e71]), 27.0);
+}
+
+/// Four of a kind without the caches and without waits, less the DBRA, against the
+/// "No-Cache Case" of the MC68030 User's Manual, section 11.6, which is rounded up
+/// for each step and has no overlap.
+#[test]
+fn manual_without_caches() {
+    for (name, code, manual) in [
+        ("move.l d0,d1", &[0x2200u16][..], 2.0),
+        ("move.l d0,(a1)", &[0x2280], 4.0),
+        ("move.l (a0),d1", &[0x2210], 5.0),
+        ("move.l (a0)+,(a1)+", &[0x22d8], 8.0),
+        ("move.l 4(a0),d1", &[0x2228, 4], 6.0),
+        ("move.l 4(a0),4(a1)", &[0x2368, 4, 4], 9.0),
+        ("move.l $4000.l,d1", &[0x2239, 0, 0x4000], 7.0),
+        ("move.l d0,$5000.l", &[0x23c0, 0, 0x5000], 7.0),
+        ("move.w #1,d1", &[0x323c, 1], 4.0),
+        ("move.l 5(a0,d1.w),d2", &[0x2430, 0x1005], 8.0),
+        ("add.l d1,(a1)", &[0xd391], 7.0),
+        ("addi.w #1,4(a1)", &[0x0669, 1, 4], 9.0),
+        ("cmpi.w #1,(a0)", &[0x0c50, 1], 6.0),
+        ("btst #1,4(a0)", &[0x0828, 1, 4], 9.0),
+        ("lea 4(a0),a3", &[0x47e8, 4], 4.0),
+        ("pea 4(a0)", &[0x4868, 4], 6.0),
+        ("bra to the next", &[0x6000, 2], 8.0),
+        ("bsr to the next", &[0x6100, 2], 9.0),
+        ("jmp 2(pc)", &[0x4efa, 2], 10.0),
+        ("link a6,#-4; unlk a6", &[0x4e56, 0xfffc, 0x4e5e], 10.0),
+        ("movem.l (a0),d1-d4", &[0x4cd0, 0x1e], 26.0),
+        ("movem.l d1-d4,(a1)", &[0x48d1, 0x1e], 14.0),
+        ("lsl.l #1,d2", &[0xe38a], 4.0),
+        ("asl.l #1,d2", &[0xe382], 6.0),
+        ("clr.w (a1)", &[0x4251], 6.0),
+    ] {
+        let got = (round_with::<30>(&code.repeat(4), false, 0, 2) - round_with::<30>(&[], false, 0, 2)) / 4.0;
+        assert!((manual - 2.0..=manual + 1.0).contains(&got), "{name}: {got}, manual {manual}");
+    }
 }

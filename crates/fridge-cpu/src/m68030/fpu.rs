@@ -1,7 +1,7 @@
 //! The 68882 as the 68030 sees it, coprocessor 1, and the 68040's own unit.
 
-use super::exec::{allowed, ALL, CONTROL_ALT};
-use super::{pipeline, Abort, Bus32, Cpu, Ea, Why, R};
+use super::exec::{allowed, ALL, CONTROL_ALT, COPROCESSOR};
+use super::{pipeline, Abort, Bus32, Cpu, Ea, Why, FREE, R};
 use crate::float80::{self as f, compare, Ctx, Mode, Prec, X};
 use std::cmp::Ordering;
 
@@ -352,6 +352,8 @@ impl<const G: u32> Cpu<G> {
         if !self.fpu.present {
             return if Self::M040 { self.no_fpu(bus, op) } else { self.no_coprocessor() };
         }
+        // The times of the coprocessor's tables count the operand's cycles.
+        (self.ends, self.tail) = (FREE, 0);
         match op >> 6 & 7 {
             0 => self.fpu_general(bus, op),
             1 => {
@@ -388,7 +390,7 @@ impl<const G: u32> Cpu<G> {
                         self.fpu_ready()?;
                         let yes = self.fpu_condition(w)?;
                         self.clk(bus, 16);
-                        let ea = self.ea(bus, op, 1)?;
+                        let ea = self.ea_as::<COPROCESSOR, B>(bus, op, 1)?;
                         self.store(bus, ea, 1, if yes { 0xff } else { 0 })
                     }
                 }
@@ -465,7 +467,7 @@ impl<const G: u32> Cpu<G> {
                 }
                 at
             }
-            (true, 2..) => match self.ea(bus, op, size)? {
+            (true, 2..) => match self.ea_as::<COPROCESSOR, B>(bus, op, size)? {
                 Ea::M(a, _) => a,
                 _ => 0,
             },
@@ -492,7 +494,7 @@ impl<const G: u32> Cpu<G> {
             return self.no_coprocessor();
         }
         let size = if self.fpu.null { 4 } else { 4 + (VERSION & 0xff) };
-        let Ea::M(a, fc) = self.ea(bus, op, size)? else { unreachable!() };
+        let Ea::M(a, fc) = self.ea_as::<COPROCESSOR, B>(bus, op, size)? else { unreachable!() };
         // 16 and 100 clocks, with the bus cycles.
         self.clk(bus, if self.fpu.null { 13 } else { 100u32.saturating_sub(3 * size / 4) });
         if self.fpu.null {
@@ -523,7 +525,7 @@ impl<const G: u32> Cpu<G> {
             return self.no_coprocessor();
         }
         self.fpu_wait(bus);
-        let Ea::M(a, fc) = self.ea(bus, op, 4)? else { unreachable!() };
+        let Ea::M(a, fc) = self.ea_as::<COPROCESSOR, B>(bus, op, 4)? else { unreachable!() };
         self.wr(bus, a, fc, 4, if self.fpu.null { 0 } else { 0x4100_0000 })
     }
     fn frestore<B: Bus32>(&mut self, bus: &mut B, op: u32) -> R<()> {
@@ -538,7 +540,7 @@ impl<const G: u32> Cpu<G> {
         let (a, fc) = if post {
             (self.a[op as usize & 7], self.fcd())
         } else {
-            let Ea::M(a, fc) = self.ea(bus, op, 4)? else { unreachable!() };
+            let Ea::M(a, fc) = self.ea_as::<COPROCESSOR, B>(bus, op, 4)? else { unreachable!() };
             (a, fc)
         };
         let word = self.rd(bus, a, fc, 4)?;
@@ -749,7 +751,7 @@ impl<const G: u32> Cpu<G> {
             _ => 0,
         };
         self.clk(bus, more);
-        match self.ea(bus, op, size)? {
+        match self.ea_as::<COPROCESSOR, B>(bus, op, size)? {
             Ea::M(a, fc) => {
                 self.operand = a;
                 Ok(Some((a, fc)))
@@ -944,7 +946,7 @@ impl<const G: u32> Cpu<G> {
         let (mut a, fc) = match mode {
             3 => (self.a[op as usize & 7], self.fcd()),
             4 => (self.a[op as usize & 7].wrapping_sub(12 * n), self.fcd()),
-            _ => match self.ea(bus, op, 4)? {
+            _ => match self.ea_as::<COPROCESSOR, B>(bus, op, 4)? {
                 Ea::M(a, fc) => (a, fc),
                 _ => return Err(Abort),
             },

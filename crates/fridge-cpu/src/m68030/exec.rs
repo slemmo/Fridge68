@@ -1,6 +1,6 @@
 //! Integer instructions of the 68030.
 
-use super::{mask, msb, Abort, Bus32, Cpu, Ea, Fault, Flags, Why, R};
+use super::{mask, msb, Abort, Bus32, Cpu, Ea, Fault, Flags, Why, FREE, NEVER, R};
 
 /// Sets of addressing modes: bits 0..6 for modes 0..6, then 7.0 to 7.4.
 pub(super) const ALL: u32 = 0xfff;
@@ -10,6 +10,19 @@ const MEM_ALT: u32 = 0x1fc;
 const ALTERABLE: u32 = 0x1ff;
 const CONTROL: u32 = 0x7e4;
 pub(super) const CONTROL_ALT: u32 = 0x1e4;
+
+// What an address is for decides its time.
+pub(super) const NONE: u8 = 0; // counted with the instruction
+pub(super) const FETCH: u8 = 1;
+/// With a number of up to 16 bits, or 32, before it.
+const FETCH_WORD: u8 = 2;
+const FETCH_LONG: u8 = 3;
+pub(super) const CALCULATE: u8 = 4;
+const CALCULATE_WORD: u8 = 5;
+const JUMP: u8 = 6;
+const TO: u8 = 7;
+const TO_FROM_REGISTER: u8 = 8;
+pub(super) const COPROCESSOR: u8 = 9;
 
 #[inline(always)]
 pub(super) fn allowed(op: u32, set: u32) -> bool {
@@ -53,56 +66,47 @@ impl<const G: u32> Cpu<G> {
 
     // ---- effective addresses -----------------------------------------------------------
 
-    /// Work out an operand location.
+    /// Work out where an operand is, for a read by the address step.
     #[inline(always)]
     pub(super) fn ea<B: Bus32>(&mut self, bus: &mut B, op: u32, sz: u32) -> R<Ea> {
-        self.ea_mr(bus, op >> 3 & 7, op as usize & 7, sz)
+        self.ea_mr::<FETCH, B>(bus, op >> 3 & 7, op as usize & 7, sz)
+    }
+    /// The same with a table of times of its own.
+    #[inline(always)]
+    pub(super) fn ea_as<const K: u8, B: Bus32>(&mut self, bus: &mut B, op: u32, sz: u32) -> R<Ea> {
+        self.ea_mr::<K, B>(bus, op >> 3 & 7, op as usize & 7, sz)
     }
     #[inline(always)]
-    pub(super) fn ea_mr<B: Bus32>(&mut self, bus: &mut B, mode: u32, r: usize, sz: u32) -> R<Ea> {
+    fn ea_mr<const K: u8, B: Bus32>(&mut self, bus: &mut B, mode: u32, r: usize, sz: u32) -> R<Ea> {
         let f = self.fcd();
         if matches!(mode, 2..=5) {
             self.settle(bus, r);
         }
+        self.address_time::<K, B>(bus, mode, r, sz);
         Ok(match mode {
             0 => Ea::D(r),
             1 => Ea::A(r),
-            2 => {
-                self.clk(bus, 1);
-                Ea::M(self.a[r], f)
-            }
+            2 => Ea::M(self.a[r], f),
             3 => {
-                self.clk(bus, 2);
                 let a = self.a[r];
                 self.step_a(r, a.wrapping_add(if r == 7 && sz == 1 { 2 } else { sz }));
                 Ea::M(a, f)
             }
             4 => {
-                self.clk(bus, 2);
                 let a = self.a[r].wrapping_sub(if r == 7 && sz == 1 { 2 } else { sz });
                 self.step_a(r, a);
                 Ea::M(a, f)
             }
-            5 => {
-                self.clk(bus, 2);
-                Ea::M(self.a[r].wrapping_add(self.fetch(bus)? as i16 as u32), f)
-            }
-            6 => Ea::M(self.indexed(bus, self.a[r])?, f),
+            5 => Ea::M(self.a[r].wrapping_add(self.fetch(bus)? as i16 as u32), f),
+            6 => Ea::M(self.indexed::<K, B>(bus, self.a[r])?, f),
             _ => match r {
-                0 => {
-                    self.clk(bus, 2);
-                    Ea::M(self.fetch(bus)? as i16 as u32, f)
-                }
-                1 => {
-                    self.clk(bus, 2);
-                    Ea::M(self.fetch32(bus)?, f)
-                }
+                0 => Ea::M(self.fetch(bus)? as i16 as u32, f),
+                1 => Ea::M(self.fetch32(bus)?, f),
                 2 => {
-                    self.clk(bus, 2);
                     let base = self.pc;
                     Ea::M(base.wrapping_add(self.fetch(bus)? as i16 as u32), self.fcp())
                 }
-                3 => Ea::M(self.indexed(bus, self.pc)?, self.fcp()),
+                3 => Ea::M(self.indexed::<K, B>(bus, self.pc)?, self.fcp()),
                 4 => Ea::I(match sz {
                     1 => self.fetch(bus)? & 0xff,
                     2 => self.fetch(bus)?,
@@ -112,17 +116,83 @@ impl<const G: u32> Cpu<G> {
             },
         })
     }
-    fn indexed<B: Bus32>(&mut self, bus: &mut B, base: u32) -> R<u32> {
+    /// The clocks of an address (user's manual, 11.6.1 to 11.6.6), but for the
+    /// indexed ones, which depend on the next word.
+    #[inline(always)]
+    fn address_time<const K: u8, B: Bus32>(&mut self, bus: &mut B, mode: u32, r: usize, sz: u32) {
+        if Self::M040 || K == NONE || mode == 6 || mode == 7 && r == 3 {
+            return;
+        }
+        // Head, clocks besides the bus cycle, tail.
+        let (head, n, tail) = match (K, mode, r) {
+            (FETCH, 0 | 1, _) | (CALCULATE | COPROCESSOR, 0 | 1, _) => return,
+            (FETCH | COPROCESSOR, 7, 4) if sz == 4 => (4, 4, 0),
+            (FETCH | COPROCESSOR, 7, 4) => (2, 2, 0),
+            (FETCH, 2, _) => (1, 1, 1),
+            (FETCH, 3, _) => (0, 1, 1),
+            (FETCH, 7, 1) => (1, 2, 0),
+            (FETCH, ..) => (2, 2, 2),
+
+            (FETCH_WORD, 0 | 1, _) | (FETCH_WORD, 7, 4) => (2, 2, 0),
+            (FETCH_WORD, 2, _) => (1, 1, 1),
+            (FETCH_WORD, 3, _) => (2, 3, 1),
+            (FETCH_WORD, 4, _) => (2, 2, 2),
+            (FETCH_WORD, 7, 0) => (4, 4, 2),
+            (FETCH_WORD, 7, 1) => (3, 4, 0),
+            (FETCH_WORD, ..) => (2, 2, 0),
+
+            (FETCH_LONG, 0 | 1, _) => (4, 4, 0),
+            (FETCH_LONG, 2, _) => (1, 2, 0),
+            (FETCH_LONG, 3, _) => (4, 5, 1),
+            (FETCH_LONG, 4, _) => (2, 2, 0),
+            (FETCH_LONG, 7, 0) => (6, 6, 2),
+            (FETCH_LONG, 7, 1) => (5, 6, 0),
+            (FETCH_LONG, ..) => (4, 4, 0),
+
+            (CALCULATE, 3, _) => (0, 2, NEVER),
+            (CALCULATE, 7, 1) => (4, 4, NEVER),
+            (CALCULATE, ..) => (2, 2, NEVER),
+
+            (CALCULATE_WORD, 3, _) => (2, 4, NEVER),
+            (CALCULATE_WORD, 5, _) | (CALCULATE_WORD, 7, 0 | 2) => (4, 4, NEVER),
+            (CALCULATE_WORD, 7, _) => (6, 6, NEVER),
+            (CALCULATE_WORD, ..) => (2, 2, NEVER),
+
+            (JUMP, 5, _) | (JUMP, 7, 2) => (4, 4, NEVER),
+            (JUMP, ..) => (2, 2, NEVER),
+
+            // Where MOVE writes, from a register or not.
+            (TO | TO_FROM_REGISTER, 0 | 1, _) => return,
+            (TO_FROM_REGISTER, 2 | 3, _) => (0, 1, 1),
+            (TO_FROM_REGISTER, 4, _) => (0, 2, 2),
+            (TO | TO_FROM_REGISTER, 7, 1) => (0, 4, 0),
+            (TO | TO_FROM_REGISTER, ..) => (2, 2, 0),
+
+            // The coprocessor's own table has the rest.
+            (_, 2, _) => (1, 1, FREE),
+            _ => (2, 2, FREE),
+        };
+        self.link(bus, head, n, tail);
+    }
+    fn indexed<const K: u8, B: Bus32>(&mut self, bus: &mut B, base: u32) -> R<u32> {
         // Operands reached through the PC are fetched from program space.
         let w = self.fetch(bus)?;
         let r = (w >> 12) as usize & 7;
         let x = if w & 0x8000 != 0 { self.a[r] } else { self.d[r] };
         let x = if w & 0x800 != 0 { x } else { x as i16 as u32 } << (w >> 9 & 3);
         if w & 0x100 == 0 {
-            self.clk(bus, 4);
+            let (n, tail) = match K {
+                FETCH => (4, 2),
+                FETCH_WORD => (6, 2),
+                FETCH_LONG => (8, 2),
+                CALCULATE => (4, NEVER),
+                CALCULATE_WORD | JUMP => (6, NEVER),
+                COPROCESSOR => (4, FREE),
+                _ => (4, 0),
+            };
+            self.link(bus, n, n, tail);
             return Ok(base.wrapping_add(x).wrapping_add(w as i8 as u32));
         }
-        self.clk(bus, 6);
         self.longer(4, 4);
         let mut at = if w & 0x80 != 0 { 0 } else { base };
         let x = if w & 0x40 != 0 { 0 } else { x };
@@ -133,6 +203,7 @@ impl<const G: u32> Cpu<G> {
         });
         let select = w & 7;
         if select == 0 {
+            self.full_format::<K, B>(bus, w);
             return Ok(at.wrapping_add(x));
         }
         let outer = match select & 3 {
@@ -140,20 +211,56 @@ impl<const G: u32> Cpu<G> {
             3 => self.fetch32(bus)?,
             _ => 0,
         };
-        self.clk(bus, 4);
+        self.full_format::<K, B>(bus, w);
         self.longer(4, 4);
         let f = self.fcd();
-        Ok(if select & 4 == 0 {
+        let tail = std::mem::replace(&mut self.ends, NEVER);
+        let at = if select & 4 == 0 {
             self.rd(bus, at.wrapping_add(x), f, 4)?.wrapping_add(outer)
         } else {
             self.rd(bus, at, f, 4)?.wrapping_add(x).wrapping_add(outer)
-        })
+        };
+        self.ends = tail;
+        Ok(at)
+    }
+    /// The clocks of the 68020's own addresses, without the bus cycles.
+    fn full_format<const K: u8, B: Bus32>(&mut self, bus: &mut B, w: u32) {
+        let (mut head, mut n, tail) = match K {
+            FETCH => (4, 4, 0),
+            FETCH_WORD => (6, 6, 0),
+            FETCH_LONG => (8, 8, 0),
+            CALCULATE | JUMP => (4, 6, NEVER),
+            CALCULATE_WORD => (6, 8, NEVER),
+            COPROCESSOR => (4, 6, FREE),
+            _ => (4, 6, 0),
+        };
+        n += match w >> 4 & 3 {
+            // Shorter if it is added to an address register.
+            2 if w & 0x80 == 0 => {
+                head -= 2;
+                0
+            }
+            2 => 2,
+            3 => 6,
+            _ => 0,
+        };
+        if w & 7 != 0 {
+            let to = matches!(K, TO | TO_FROM_REGISTER);
+            n += if to { 0 } else { 2 };
+            n += match w & 3 {
+                2 => 2,
+                3 if to => 4,
+                3 => 2,
+                _ => 0,
+            };
+        }
+        self.link(bus, head, n, tail);
     }
     /// The address itself, for LEA, JMP and the like.
     #[inline(always)]
-    fn address<B: Bus32>(&mut self, bus: &mut B, op: u32, set: u32) -> R<u32> {
+    fn address<const K: u8, B: Bus32>(&mut self, bus: &mut B, op: u32, set: u32) -> R<u32> {
         self.need(op, set)?;
-        match self.ea(bus, op, 4)? {
+        match self.ea_as::<K, B>(bus, op, 4)? {
             Ea::M(a, _) => Ok(a),
             _ => self.trap(Why::Before(4)),
         }
@@ -196,6 +303,22 @@ impl<const G: u32> Cpu<G> {
         }
         let ea = self.ea(bus, op, sz)?;
         self.load(bus, ea, sz)
+    }
+
+    /// The instruction itself: `n` clocks, which all can hide beside a write if the
+    /// operand is in a register.
+    #[inline(always)]
+    fn alu<B: Bus32>(&mut self, bus: &mut B, op: u32, n: u32) {
+        self.link(bus, if op & 0x30 == 0 { n } else { 0 }, n, 0);
+    }
+    /// The instruction itself, changing its operand.
+    #[inline(always)]
+    fn change<B: Bus32>(&mut self, bus: &mut B, op: u32) {
+        if op & 0x38 == 0 {
+            self.link(bus, 2, 2, 0);
+        } else {
+            self.link(bus, 0, 1, 1);
+        }
     }
 
     // ---- arithmetic -----------------------------------------------------------------------
@@ -365,7 +488,7 @@ impl<const G: u32> Cpu<G> {
                 if op & 0x100 != 0 {
                     return self.trap(Why::Before(4));
                 }
-                self.clk(bus, 2);
+                self.link(bus, 2, 2, 0);
                 let v = op as i8 as u32;
                 self.d[(op >> 9 & 7) as usize] = v;
                 self.logic(4, v);
@@ -391,8 +514,10 @@ impl<const G: u32> Cpu<G> {
         if mode == 7 && r > 1 || mode == 1 && sz == 1 {
             return self.trap(Why::Before(4));
         }
-        self.clk(bus, 2);
         let v = self.source(bus, op, sz, ALL)?;
+        if mode < 2 {
+            self.alu(bus, op, 2);
+        }
         match mode {
             0 => self.set_d(r, sz, v),
             1 => {
@@ -404,7 +529,11 @@ impl<const G: u32> Cpu<G> {
                 return Ok(());
             }
             _ => {
-                let to = self.ea_mr(bus, mode, r, sz)?;
+                let to = if op & 0x30 == 0 {
+                    self.ea_mr::<TO_FROM_REGISTER, B>(bus, mode, r, sz)?
+                } else {
+                    self.ea_mr::<TO, B>(bus, mode, r, sz)?
+                };
                 self.logic(sz, v);
                 return self.store(bus, to, sz, v);
             }
@@ -446,7 +575,7 @@ impl<const G: u32> Cpu<G> {
                 self.privileged()?;
             }
             let v = self.fetch(bus)?;
-            self.clk(bus, 8);
+            self.link(bus, 4, 12, 0);
             let old = self.sr() as u32;
             let new = match kind {
                 0 => old | v,
@@ -462,14 +591,19 @@ impl<const G: u32> Cpu<G> {
             return Ok(());
         }
         self.need(op, if kind == 6 { DATA & 0x7ff } else { DATA_ALT })?;
-        self.clk(bus, 2);
         let s = match sz {
             1 => self.fetch(bus)? & 0xff,
             2 => self.fetch(bus)?,
             _ => self.fetch32(bus)?,
         };
-        let ea = self.ea(bus, op, sz)?;
+        let ea =
+            if sz == 4 { self.ea_as::<FETCH_LONG, B>(bus, op, sz)? } else { self.ea_as::<FETCH_WORD, B>(bus, op, sz)? };
         let d = self.load(bus, ea, sz)?;
+        if kind == 6 {
+            self.alu(bus, op, 2);
+        } else {
+            self.change(bus, op);
+        }
         let r = match kind {
             0 => d | s,
             1 => d & s,
@@ -494,7 +628,7 @@ impl<const G: u32> Cpu<G> {
         let (dn, f) = ((op >> 9 & 7) as usize, self.fcd());
         let a = self.a[op as usize & 7].wrapping_add(self.fetch(bus)? as i16 as u32);
         let n = if op & 0x40 != 0 { 4 } else { 2 };
-        self.clk(bus, 6);
+        self.link(bus, 2 + (op >> 6 & 2), 6, if op & 0x80 != 0 { 0 } else { NEVER });
         if op & 0x80 != 0 {
             for i in 0..n {
                 self.wr(bus, a.wrapping_add(2 * i), f, 1, self.d[dn] >> (8 * (n - 1 - i)) & 0xff)?;
@@ -516,10 +650,11 @@ impl<const G: u32> Cpu<G> {
             _ => DATA_ALT,
         };
         self.need(op, set)?;
-        self.clk(bus, 4);
         let sz = if op & 0x38 == 0 { 4 } else { 1 };
-        let ea = self.ea(bus, op, sz)?;
+        let ea =
+            if op & 0x100 != 0 || sz == 4 { self.ea(bus, op, sz)? } else { self.ea_as::<FETCH_WORD, B>(bus, op, sz)? };
         let v = self.load(bus, ea, sz)?;
+        self.alu(bus, op, if kind != 0 && sz == 4 { 6 } else { 4 });
         let b = 1 << (n & (sz * 8 - 1));
         self.f.z = v & b == 0;
         let r = match kind {
@@ -534,9 +669,10 @@ impl<const G: u32> Cpu<G> {
         let sz = 1 << (op >> 9 & 3);
         self.need(op, CONTROL)?;
         let w = self.fetch(bus)?;
-        let Ea::M(a, f) = self.ea(bus, op, sz)? else { unreachable!() };
-        let (lo, hi) = (self.rd(bus, a, f, sz)?, self.rd(bus, a.wrapping_add(sz), f, sz)?);
-        self.clk(bus, 14);
+        let Ea::M(a, f) = self.ea_as::<FETCH_WORD, B>(bus, op, sz)? else { unreachable!() };
+        let lo = self.rd(bus, a, f, sz)?;
+        self.link(bus, 2, if w & 0x800 != 0 { 16 } else { 18 }, NEVER);
+        let hi = self.rd(bus, a.wrapping_add(sz), f, sz)?;
         let r = (w >> 12) as usize & 7;
         let (v, lo, hi) =
             if w & 0x8000 != 0 { (self.a[r], sext(lo, sz), sext(hi, sz)) } else { (self.d[r] & mask(sz), lo, hi) };
@@ -556,15 +692,19 @@ impl<const G: u32> Cpu<G> {
         }
         self.need(op, MEM_ALT)?;
         let w = self.fetch(bus)?;
-        let Ea::M(a, f) = self.ea(bus, op, sz)? else { unreachable!() };
-        self.clk(bus, 10);
+        let Ea::M(a, f) = self.ea_as::<CALCULATE_WORD, B>(bus, op, sz)? else { unreachable!() };
+        self.link(bus, 1, 9, NEVER);
         let (dc, du) = (w as usize & 7, w as usize >> 6 & 7);
         let v = self.rd_l(bus, a, f, sz, true)?;
         self.cmp(sz, v, self.d[dc] & mask(sz));
         if self.f.z {
+            self.ends = 0;
             self.wr_l(bus, a, f, sz, self.d[du], true)
         } else {
-            self.wr_l(bus, a, f, sz, v, true)?;
+            if Self::M040 {
+                // The 68030 writes nothing if they differ.
+                self.wr_l(bus, a, f, sz, v, true)?;
+            }
             self.set_d(dc, sz, v);
             Ok(())
         }
@@ -575,7 +715,7 @@ impl<const G: u32> Cpu<G> {
         let reg =
             |s: &Self, w: u32| if w & 0x8000 != 0 { s.a[w as usize >> 12 & 7] } else { s.d[w as usize >> 12 & 7] };
         let a = [reg(self, w[0]), reg(self, w[1])];
-        self.clk(bus, 14);
+        self.link(bus, 2, 16, NEVER);
         let v = [self.rd_l(bus, a[0], f, sz, true)?, self.rd_l(bus, a[1], f, sz, true)?];
         let dc = |i: usize| w[i] as usize & 7;
         self.cmp(sz, v[0], self.d[dc(0)] & mask(sz));
@@ -583,9 +723,11 @@ impl<const G: u32> Cpu<G> {
             self.cmp(sz, v[1], self.d[dc(1)] & mask(sz));
         }
         if self.f.z {
+            self.ends = 0;
             self.wr_l(bus, a[0], f, sz, self.d[w[0] as usize >> 6 & 7], true)?;
             self.wr_l(bus, a[1], f, sz, self.d[w[1] as usize >> 6 & 7], true)
         } else {
+            self.clk(bus, 4);
             self.set_d(dc(1), sz, v[1]);
             self.set_d(dc(0), sz, v[0]);
             Ok(())
@@ -595,13 +737,14 @@ impl<const G: u32> Cpu<G> {
         self.need(op, MEM_ALT)?;
         self.privileged()?;
         let w = self.fetch(bus)?;
-        let Ea::M(a, _) = self.ea(bus, op, sz)? else { unreachable!() };
-        self.clk(bus, 5);
+        let Ea::M(a, _) = self.ea_as::<CALCULATE_WORD, B>(bus, op, sz)? else { unreachable!() };
         let r = (w >> 12) as usize & 7;
         if w & 0x800 != 0 {
+            self.link(bus, 2, 3, 1);
             let v = if w & 0x8000 != 0 { self.a[r] } else { self.d[r] };
             return self.wr(bus, a, self.dfc, sz, v);
         }
+        self.link(bus, 3, 5, NEVER);
         let v = if !Self::M040 && self.sfc == 7 && a >> 13 == 0x11 {
             // The registers of coprocessor 1. The IIsi's ROM looks for its FPU so.
             if !self.fpu.present {
@@ -636,22 +779,22 @@ impl<const G: u32> Cpu<G> {
             return match op >> 6 & 7 {
                 7 if op & 0xff8 == 0x9c0 => {
                     // EXTB.L
-                    self.clk(bus, 4);
+                    self.link(bus, 4, 4, 0);
                     let r = op as usize & 7;
                     self.d[r] = self.d[r] as i8 as u32;
                     self.logic(4, self.d[r]);
                     Ok(())
                 }
                 7 => {
-                    let a = self.address(bus, op, CONTROL)?;
-                    self.clk(bus, 2);
+                    let a = self.address::<CALCULATE, B>(bus, op, CONTROL)?;
+                    self.link(bus, 2, 2, 0);
                     self.a[r] = a;
                     Ok(())
                 }
                 k @ (4 | 6) => {
                     let sz = if k == 6 { 2 } else { 4 };
                     let bound = self.source(bus, op, sz, DATA)?;
-                    self.clk(bus, 8);
+                    self.alu(bus, op, 8);
                     let (v, bound) = (sext(self.d[r], sz) as i32, sext(bound, sz) as i32);
                     self.f.c = false;
                     self.f.v = false;
@@ -669,14 +812,16 @@ impl<const G: u32> Cpu<G> {
             k @ (0..=2 | 8..=10 | 0x10..=0x12 | 0x18..=0x1a) => {
                 self.need(op, DATA_ALT)?;
                 let sz = size(op);
-                self.clk(bus, 2);
-                let ea = self.ea(bus, op, sz)?;
                 if k >> 3 == 1 {
                     // CLR does not read first, unlike on the 68000.
+                    let ea = self.ea_as::<CALCULATE, B>(bus, op, sz)?;
+                    self.change(bus, op);
                     self.logic(sz, 0);
                     return self.store(bus, ea, sz, 0);
                 }
+                let ea = self.ea(bus, op, sz)?;
                 let v = self.load(bus, ea, sz)?;
+                self.change(bus, op);
                 let r = match k >> 3 {
                     0 => self.subx(sz, 0, v),
                     2 => self.sub(sz, 0, v),
@@ -690,26 +835,26 @@ impl<const G: u32> Cpu<G> {
             3 => {
                 self.privileged()?;
                 self.need(op, DATA_ALT)?;
-                self.clk(bus, 4);
-                let ea = self.ea(bus, op, 2)?;
+                let ea = self.ea_as::<CALCULATE, B>(bus, op, 2)?;
+                self.link(bus, 2, if op & 0x38 == 0 { 4 } else { 2 }, 0);
                 self.store(bus, ea, 2, self.sr() as u32)
             }
             0xb => {
                 self.need(op, DATA_ALT)?;
-                self.clk(bus, 4);
-                let ea = self.ea(bus, op, 2)?;
+                let ea = self.ea_as::<CALCULATE, B>(bus, op, 2)?;
+                self.link(bus, 2, if op & 0x38 == 0 { 4 } else { 2 }, 0);
                 self.store(bus, ea, 2, self.ccr() as u32)
             }
             0x13 => {
                 let v = self.source(bus, op, 2, DATA)?;
-                self.clk(bus, 4);
+                self.alu(bus, op, 4);
                 self.set_ccr(v as u8);
                 Ok(())
             }
             0x1b => {
                 self.privileged()?;
                 let v = self.source(bus, op, 2, DATA)?;
-                self.clk(bus, 8);
+                self.link(bus, 0, 8, 0);
                 self.set_sr(v as u16);
                 self.changed_flow = true;
                 Ok(())
@@ -717,18 +862,18 @@ impl<const G: u32> Cpu<G> {
             0x20 if op & 0x38 == 8 => {
                 // LINK.L
                 let d = self.fetch32(bus)?;
-                self.link(bus, op as usize & 7, d)
+                self.link_frame(bus, op as usize & 7, d, 2)
             }
             0x20 => {
                 self.need(op, DATA_ALT)?;
-                self.clk(bus, 6);
                 let ea = self.ea(bus, op, 1)?;
                 let v = self.load(bus, ea, 1)?;
+                self.link(bus, 0, 6, 0);
                 let r = self.sbcd(0, v);
                 self.store(bus, ea, 1, r)
             }
             0x21 if op & 0x38 == 0 => {
-                self.clk(bus, 4);
+                self.link(bus, 4, 4, 0);
                 let r = op as usize & 7;
                 self.d[r] = self.d[r].rotate_left(16);
                 self.logic(4, self.d[r]);
@@ -737,12 +882,12 @@ impl<const G: u32> Cpu<G> {
             // BKPT: nothing answers the breakpoint cycle.
             0x21 if op & 0x38 == 8 => self.trap(Why::Before(4)),
             0x21 => {
-                let a = self.address(bus, op, CONTROL)?;
-                self.clk(bus, 2);
+                let a = self.address::<CALCULATE, B>(bus, op, CONTROL)?;
+                self.link(bus, 0, 2, 2);
                 self.push(bus, 4, a)
             }
             k @ (0x22 | 0x23) if op & 0x38 == 0 => {
-                self.clk(bus, 4);
+                self.link(bus, 4, 4, 0);
                 let r = op as usize & 7;
                 if k == 0x22 {
                     self.set_d(r, 2, self.d[r] as i8 as u32);
@@ -756,20 +901,22 @@ impl<const G: u32> Cpu<G> {
             0x22 | 0x23 | 0x32 | 0x33 => self.movem(bus, op),
             0x28..=0x2a => {
                 let sz = size(op);
-                self.clk(bus, 2);
                 let v = self.source(bus, op, sz, ALL)?;
+                self.link(bus, 0, 2, 0);
                 self.logic(sz, v);
                 Ok(())
             }
             0x2b => {
                 self.need(op, DATA_ALT)?; // also excludes ILLEGAL, $4AFC
-                self.clk(bus, 4);
-                let ea = self.ea(bus, op, 1)?;
+                let ea = self.ea_as::<CALCULATE, B>(bus, op, 1)?;
                 if let Ea::M(a, f) = ea {
+                    self.link(bus, 3, 8, NEVER);
                     let v = self.rd_l(bus, a, f, 1, true)?;
+                    self.ends = 0;
                     self.logic(1, v);
                     return self.wr_l(bus, a, f, 1, v | 0x80, true);
                 }
+                self.link(bus, 4, 4, 0);
                 let v = self.load(bus, ea, 1)?;
                 self.logic(1, v);
                 self.store(bus, ea, 1, v | 0x80)
@@ -778,23 +925,23 @@ impl<const G: u32> Cpu<G> {
             0x31 => self.div_long(bus, op),
             0x39 => self.line4e(bus, op),
             0x3a => {
-                let to = self.address(bus, op, CONTROL)?;
-                self.clk(bus, 2);
+                let to = self.address::<JUMP, B>(bus, op, CONTROL)?;
+                self.link(bus, 0, 2, 0);
                 self.push(bus, 4, self.pc)?;
                 self.jump(to);
                 Ok(())
             }
             0x3b => {
-                let to = self.address(bus, op, CONTROL)?;
-                self.clk(bus, 2);
+                let to = self.address::<JUMP, B>(bus, op, CONTROL)?;
+                self.link(bus, 4, 4, 0);
                 self.jump(to);
                 Ok(())
             }
             _ => self.trap(Why::Before(4)),
         }
     }
-    fn link<B: Bus32>(&mut self, bus: &mut B, r: usize, d: u32) -> R<()> {
-        self.clk(bus, 4);
+    fn link_frame<B: Bus32>(&mut self, bus: &mut B, r: usize, d: u32, more: u32) -> R<()> {
+        self.link(bus, more, 2 + more, 0);
         self.push(bus, 4, self.a[r])?;
         self.a[r] = self.a[7];
         self.a[7] = self.a[7].wrapping_add(d);
@@ -813,8 +960,11 @@ impl<const G: u32> Cpu<G> {
         if matches!(mode, 3 | 4) {
             self.settle(bus, r);
         }
+        if matches!(mode, 3 | 4) {
+            self.address_time::<CALCULATE_WORD, B>(bus, mode, r, sz);
+        }
         if mode == 4 {
-            self.clk(bus, 4);
+            self.link(bus, 2, 4, 0);
             let f = self.fcd();
             let mut a = self.a[r];
             for i in (0..16).filter(|i| list >> i & 1 != 0) {
@@ -829,10 +979,9 @@ impl<const G: u32> Cpu<G> {
             self.a[r] = a;
             return Ok(());
         }
-        let ea = if mode == 3 { Ea::M(self.a[r], self.fcd()) } else { self.ea(bus, op, sz)? };
+        let ea = if mode == 3 { Ea::M(self.a[r], self.fcd()) } else { self.ea_as::<CALCULATE_WORD, B>(bus, op, sz)? };
         let Ea::M(mut a, f) = ea else { unreachable!() };
-        // Beside each read, 2 clocks.
-        self.clk(bus, if to_regs { 8 + 2 * list.count_ones() } else { 4 });
+        self.link(bus, 2, if to_regs { 8 } else { 4 }, if to_regs { NEVER } else { 0 });
         if !to_regs {
             for i in (0..16).filter(|i| list >> i & 1 != 0) {
                 let v = if i < 8 { self.d[i] } else { self.a[i - 8] };
@@ -843,7 +992,10 @@ impl<const G: u32> Cpu<G> {
         }
         let mut v = [0; 16];
         for i in (0..16).filter(|i| list >> i & 1 != 0) {
+            let before = bus.now();
             v[i] = sext(self.rd(bus, a, f, sz)?, sz);
+            // Every register takes 4 clocks, some of which the bus may need.
+            self.clk(bus, 4u32.saturating_sub((bus.now() - before) as u32));
             a = a.wrapping_add(sz);
         }
         for i in (0..16).filter(|i| list >> i & 1 != 0) {
@@ -861,9 +1013,9 @@ impl<const G: u32> Cpu<G> {
     fn mul_long<B: Bus32>(&mut self, bus: &mut B, op: u32) -> R<()> {
         self.need(op, DATA)?;
         let w = self.fetch(bus)?;
-        let ea = self.ea(bus, op, 4)?;
+        let ea = self.ea_as::<FETCH_WORD, B>(bus, op, 4)?;
         let s = self.load(bus, ea, 4)?;
-        self.clk(bus, 44);
+        self.link(bus, 2, 44, 0);
         let (l, h) = ((w >> 12) as usize & 7, w as usize & 7);
         let signed = w & 0x800 != 0;
         let r = if signed {
@@ -889,7 +1041,7 @@ impl<const G: u32> Cpu<G> {
     fn div_long<B: Bus32>(&mut self, bus: &mut B, op: u32) -> R<()> {
         self.need(op, DATA)?;
         let w = self.fetch(bus)?;
-        let ea = self.ea(bus, op, 4)?;
+        let ea = self.ea_as::<FETCH_WORD, B>(bus, op, 4)?;
         let s = self.load(bus, ea, 4)?;
         let (q, r) = ((w >> 12) as usize & 7, w as usize & 7);
         let (signed, wide) = (w & 0x800 != 0, w & 0x400 != 0);
@@ -898,7 +1050,7 @@ impl<const G: u32> Cpu<G> {
             self.f.v = false;
             return self.trap(Why::After(5));
         }
-        self.clk(bus, if signed { 90 } else { 78 });
+        self.link(bus, if op & 0x38 == 0 { 6 } else { 0 }, if signed { 90 } else { 78 }, 0);
         let (quo, rem) = if signed {
             let d = if wide { ((self.d[r] as u64) << 32 | self.d[q] as u64) as i64 } else { self.d[q] as i32 as i64 };
             let s = s as i32 as i64;
@@ -925,16 +1077,13 @@ impl<const G: u32> Cpu<G> {
     fn line4e<B: Bus32>(&mut self, bus: &mut B, op: u32) -> R<()> {
         let r = op as usize & 7;
         match op & 0x3f {
-            0..=0x0f => {
-                self.clk(bus, 10);
-                self.trap(Why::Trap(32 + (op & 15) as u8))
-            }
+            0..=0x0f => self.trap(Why::Trap(32 + (op & 15) as u8)),
             0x10..=0x17 => {
                 let d = self.fetch(bus)? as i16 as u32;
-                self.link(bus, r, d)
+                self.link_frame(bus, r, d, 0)
             }
             0x18..=0x1f => {
-                self.clk(bus, 4);
+                self.link(bus, 0, 3, NEVER);
                 self.settle(bus, r);
                 let v = self.rd(bus, self.a[r], self.fcd(), 4)?;
                 self.a[7] = self.a[r].wrapping_add(4);
@@ -943,13 +1092,13 @@ impl<const G: u32> Cpu<G> {
             }
             0x20..=0x27 => {
                 self.privileged()?;
-                self.clk(bus, 4);
+                self.link(bus, 4, 4, 0);
                 self.usp = self.a[r];
                 Ok(())
             }
             0x28..=0x2f => {
                 self.privileged()?;
-                self.clk(bus, 4);
+                self.link(bus, 4, 4, 0);
                 self.a[r] = self.usp;
                 Ok(())
             }
@@ -960,8 +1109,8 @@ impl<const G: u32> Cpu<G> {
                 Ok(())
             }
             0x31 => {
-                self.clk(bus, 2);
                 self.overlap = 0; // waits for the bus to be idle
+                self.link(bus, 0, 2, 0);
                 self.changed_flow = true;
                 Ok(())
             }
@@ -975,33 +1124,32 @@ impl<const G: u32> Cpu<G> {
             }
             0x33 => {
                 self.privileged()?;
-                self.clk(bus, 8);
                 self.rte(bus)
             }
             0x34 => {
                 let d = self.fetch(bus)? as i16 as u32;
-                self.clk(bus, 7);
+                self.link(bus, 2, 8, NEVER);
                 let to = self.pop(bus, 4)?;
                 self.a[7] = self.a[7].wrapping_add(d);
                 self.jump(to);
                 Ok(())
             }
             0x35 => {
-                self.clk(bus, 7);
+                self.link(bus, 1, 7, NEVER);
                 let to = self.pop(bus, 4)?;
                 self.jump(to);
                 Ok(())
             }
             0x36 => {
-                self.clk(bus, 2);
                 if self.f.v {
                     self.trap(Why::After(7))
                 } else {
+                    self.link(bus, 4, 4, 0);
                     Ok(())
                 }
             }
             0x37 => {
-                self.clk(bus, 9);
+                self.link(bus, 1, 8, NEVER);
                 let ccr = self.pop(bus, 2)?;
                 let to = self.pop(bus, 4)?;
                 self.set_ccr(ccr as u8);
@@ -1018,7 +1166,11 @@ impl<const G: u32> Cpu<G> {
         let r = (w >> 12) as usize & 7;
         let v = if w & 0x8000 != 0 { self.a[r] } else { self.d[r] };
         let sp = self.stack_pointers();
-        self.clk(bus, 6);
+        if write && matches!(w & 0xfff, 0..=2) {
+            self.link(bus, 4, 12, 0);
+        } else {
+            self.link(bus, 6, 6, 0);
+        }
         let old = match w & 0xfff {
             0 => self.sfc as u32,
             1 => self.dfc as u32,
@@ -1079,12 +1231,21 @@ impl<const G: u32> Cpu<G> {
                     3 => _ = self.fetch32(bus)?,
                     _ => {}
                 }
-                self.clk(bus, 4);
-                return if yes { self.trap(Why::After(7)) } else { Ok(()) };
+                let more = [0, 0, 2, 4, 0][op as usize & 7];
+                if yes {
+                    self.clk(bus, more);
+                    return self.trap(Why::After(7));
+                }
+                self.link(bus, 4 + more, 4 + more, 0);
+                return Ok(());
             }
             self.need(op, DATA_ALT)?;
-            self.clk(bus, 4);
-            let ea = self.ea(bus, op, 1)?;
+            let ea = self.ea_as::<CALCULATE, B>(bus, op, 1)?;
+            if op & 0x38 == 0 {
+                self.link(bus, 4, 4, 0);
+            } else {
+                self.link(bus, 0, 3, 1);
+            }
             return self.store(bus, ea, 1, if yes { 0xff } else { 0 });
         }
         self.need(op, ALTERABLE)?;
@@ -1092,24 +1253,25 @@ impl<const G: u32> Cpu<G> {
             0 => 8,
             n => n,
         };
-        self.clk(bus, 2);
         if mode == 1 {
             if sz == 1 {
                 return self.trap(Why::Before(4));
             }
+            self.link(bus, 2, 2, 0);
             let r = op as usize & 7;
             self.a[r] = if op & 0x100 != 0 { self.a[r].wrapping_sub(q) } else { self.a[r].wrapping_add(q) };
             return Ok(());
         }
         let ea = self.ea(bus, op, sz)?;
         let v = self.load(bus, ea, sz)?;
+        self.change(bus, op);
         let r = if op & 0x100 != 0 { self.sub(sz, v, q) } else { self.add(sz, v, q) };
         self.store(bus, ea, sz, r)
     }
     #[inline(always)]
     pub(super) fn dbcc<B: Bus32>(&mut self, bus: &mut B, r: usize, done: bool, to: u32) -> R<()> {
-        self.clk(bus, 6);
         if done {
+            self.link(bus, 6, 6, 0);
             return Ok(());
         }
         let n = (self.d[r] as u16).wrapping_sub(1);
@@ -1119,9 +1281,10 @@ impl<const G: u32> Cpu<G> {
                 self.pipe.time.address = 3;
                 self.pipe.time.execute = 3;
             }
+            self.link(bus, 6, 6, 0);
             self.jump(to);
         } else {
-            self.clk(bus, 4);
+            self.link(bus, 10, 10, 0);
         }
         Ok(())
     }
@@ -1136,7 +1299,7 @@ impl<const G: u32> Cpu<G> {
         let to = at.wrapping_add(d);
         match op >> 8 & 15 {
             1 => {
-                self.clk(bus, 6);
+                self.link(bus, 2, 4, 0);
                 self.push(bus, 4, self.pc)?;
                 self.jump(to);
             }
@@ -1144,11 +1307,12 @@ impl<const G: u32> Cpu<G> {
                 if Self::M040 {
                     self.pipe.time.address = 2;
                 }
-                self.clk(bus, 6);
+                self.link(bus, 6, 6, 0);
                 self.jump(to);
             }
             _ => {
-                self.clk(bus, 4);
+                let n = if matches!(op & 0xff, 0 | 0xff) { 6 } else { 4 };
+                self.link(bus, n, n, 0);
             }
         }
         Ok(())
@@ -1163,7 +1327,7 @@ impl<const G: u32> Cpu<G> {
             let s = self.source(bus, op, 2, DATA)?;
             let signed = op & 0x100 != 0;
             if and {
-                self.clk(bus, 28);
+                self.link(bus, 2, 28, 0);
                 let v = if signed {
                     (s as i16 as i32).wrapping_mul(self.d[dn] as i16 as i32) as u32
                 } else {
@@ -1173,25 +1337,26 @@ impl<const G: u32> Cpu<G> {
                 self.logic(4, v);
                 return Ok(());
             }
-            return self.div_word(bus, dn, s, signed);
+            return self.div_word(bus, op, s, signed);
         }
         let sz = size(op);
         if op & 0x100 != 0 && op & 0x30 == 0 {
             let mem = op & 8 != 0;
             return match (and, sz) {
                 (_, 1) => {
-                    self.clk(bus, 4);
                     if !mem {
+                        self.link(bus, 0, 4, 0);
                         let (d, s) = (self.d[dn] & 0xff, self.d[r] & 0xff);
                         let v = if and { self.abcd(d, s) } else { self.sbcd(d, s) };
                         self.set_d(dn, 1, v);
                         return Ok(());
                     }
-                    self.clk(bus, 9);
-                    let s = self.ea_mr(bus, 4, r, 1)?;
+                    self.link(bus, 2, 7, NEVER);
+                    let s = self.ea_mr::<NONE, B>(bus, 4, r, 1)?;
                     let s = self.load(bus, s, 1)?;
-                    let ea = self.ea_mr(bus, 4, dn, 1)?;
+                    let ea = self.ea_mr::<NONE, B>(bus, 4, dn, 1)?;
                     let d = self.load(bus, ea, 1)?;
+                    self.ends = 1;
                     let v = if and { self.abcd(d, s) } else { self.sbcd(d, s) };
                     self.store(bus, ea, 1, v)
                 }
@@ -1200,9 +1365,13 @@ impl<const G: u32> Cpu<G> {
                     let add = self.fetch(bus)?;
                     let pack = sz == 2;
                     let (from, to) = if pack { (2, 1) } else { (1, 2) };
-                    self.clk(bus, if mem { 13 } else { 6 });
+                    match (mem, pack) {
+                        (true, _) => self.link(bus, 2, 7, NEVER),
+                        (_, true) => self.link(bus, 6, 6, 0),
+                        _ => self.link(bus, 8, 8, 0),
+                    }
                     let s = if mem {
-                        let ea = self.ea_mr(bus, 4, r, from)?;
+                        let ea = self.ea_mr::<NONE, B>(bus, 4, r, from)?;
                         self.load(bus, ea, from)?
                     } else {
                         self.d[r] & mask(from)
@@ -1213,11 +1382,12 @@ impl<const G: u32> Cpu<G> {
                     } else {
                         (s << 4 & 0xf00 | s & 0xf).wrapping_add(add) & 0xffff
                     };
-                    let ea = if mem { self.ea_mr(bus, 4, dn, to)? } else { Ea::D(dn) };
+                    self.ends = 1;
+                    let ea = if mem { self.ea_mr::<NONE, B>(bus, 4, dn, to)? } else { Ea::D(dn) };
                     self.store(bus, ea, to, v)
                 }
                 (true, 2) => {
-                    self.clk(bus, 4);
+                    self.link(bus, 4, 4, 0);
                     if mem {
                         self.a.swap(dn, r)
                     } else {
@@ -1226,16 +1396,16 @@ impl<const G: u32> Cpu<G> {
                     Ok(())
                 }
                 (true, _) if mem => {
-                    self.clk(bus, 4);
+                    self.link(bus, 4, 4, 0);
                     std::mem::swap(&mut self.d[dn], &mut self.a[r]);
                     Ok(())
                 }
                 _ => self.trap(Why::Before(4)),
             };
         }
-        self.clk(bus, 2);
         if op & 0x100 == 0 {
             let s = self.source(bus, op, sz, DATA)?;
+            self.alu(bus, op, 2);
             let v = if and { self.d[dn] & s } else { self.d[dn] | s };
             self.set_d(dn, sz, v);
             self.logic(sz, v);
@@ -1244,17 +1414,19 @@ impl<const G: u32> Cpu<G> {
         self.need(op, MEM_ALT)?;
         let ea = self.ea(bus, op, sz)?;
         let d = self.load(bus, ea, sz)?;
+        self.change(bus, op);
         let v = if and { self.d[dn] & d } else { self.d[dn] | d };
         self.logic(sz, v);
         self.store(bus, ea, sz, v)
     }
-    fn div_word<B: Bus32>(&mut self, bus: &mut B, dn: usize, s: u32, signed: bool) -> R<()> {
+    fn div_word<B: Bus32>(&mut self, bus: &mut B, op: u32, s: u32, signed: bool) -> R<()> {
+        let dn = (op >> 9 & 7) as usize;
         self.f.c = false;
         if s == 0 {
             self.f.v = false;
             return self.trap(Why::After(5));
         }
-        self.clk(bus, if signed { 56 } else { 44 });
+        self.link(bus, if op & 0x38 == 0 { 2 } else { 0 }, if signed { 56 } else { 44 }, 0);
         let d = self.d[dn];
         let (q, r, over) = if signed {
             let (d, s) = (d as i32 as i64, s as i16 as i64);
@@ -1279,15 +1451,15 @@ impl<const G: u32> Cpu<G> {
         let dn = (op >> 9 & 7) as usize;
         if op >> 6 & 3 == 3 {
             let sz = if op & 0x100 != 0 { 4 } else { 2 };
-            self.clk(bus, if sz == 4 { 2 } else { 4 });
             let s = sext(self.source(bus, op, sz, ALL)?, sz);
+            self.alu(bus, op, if sz == 4 { 2 } else { 4 });
             self.set_a(dn, if add { self.a[dn].wrapping_add(s) } else { self.a[dn].wrapping_sub(s) });
             return Ok(());
         }
         let sz = size(op);
-        self.clk(bus, 2);
         if op & 0x100 == 0 {
             let s = self.source(bus, op, sz, ALL)?;
+            self.alu(bus, op, 2);
             let d = self.d[dn] & mask(sz);
             let v = if add { self.add(sz, d, s) } else { self.sub(sz, d, s) };
             self.set_d(dn, sz, v);
@@ -1296,22 +1468,25 @@ impl<const G: u32> Cpu<G> {
         if op & 0x30 == 0 {
             let r = op as usize & 7;
             if op & 8 == 0 {
+                self.link(bus, 2, 2, 0);
                 let (d, s) = (self.d[dn] & mask(sz), self.d[r] & mask(sz));
                 let v = if add { self.addx(sz, d, s) } else { self.subx(sz, d, s) };
                 self.set_d(dn, sz, v);
                 return Ok(());
             }
-            self.clk(bus, 4);
-            let s = self.ea_mr(bus, 4, r, sz)?;
+            self.link(bus, 2, 3, NEVER);
+            let s = self.ea_mr::<NONE, B>(bus, 4, r, sz)?;
             let s = self.load(bus, s, sz)?;
-            let ea = self.ea_mr(bus, 4, dn, sz)?;
+            let ea = self.ea_mr::<NONE, B>(bus, 4, dn, sz)?;
             let d = self.load(bus, ea, sz)?;
+            self.ends = 1;
             let v = if add { self.addx(sz, d, s) } else { self.subx(sz, d, s) };
             return self.store(bus, ea, sz, v);
         }
         self.need(op, MEM_ALT)?;
         let ea = self.ea(bus, op, sz)?;
         let d = self.load(bus, ea, sz)?;
+        self.change(bus, op);
         let s = self.d[dn] & mask(sz);
         let v = if add { self.add(sz, d, s) } else { self.sub(sz, d, s) };
         self.store(bus, ea, sz, v)
@@ -1321,23 +1496,23 @@ impl<const G: u32> Cpu<G> {
         let dn = (op >> 9 & 7) as usize;
         if op >> 6 & 3 == 3 {
             let sz = if op & 0x100 != 0 { 4 } else { 2 };
-            self.clk(bus, 4);
             let s = sext(self.source(bus, op, sz, ALL)?, sz);
+            self.alu(bus, op, 4);
             self.cmp(4, self.a[dn], s);
             return Ok(());
         }
         let sz = size(op);
-        self.clk(bus, 2);
         if op & 0x100 == 0 {
             let s = self.source(bus, op, sz, ALL)?;
+            self.alu(bus, op, 2);
             self.cmp(sz, self.d[dn] & mask(sz), s);
             return Ok(());
         }
         if op & 0x38 == 8 {
-            self.clk(bus, 2);
-            let s = self.ea_mr(bus, 3, op as usize & 7, sz)?;
+            self.link(bus, 0, 4, NEVER);
+            let s = self.ea_mr::<NONE, B>(bus, 3, op as usize & 7, sz)?;
             let s = self.load(bus, s, sz)?;
-            let d = self.ea_mr(bus, 3, dn, sz)?;
+            let d = self.ea_mr::<NONE, B>(bus, 3, dn, sz)?;
             let d = self.load(bus, d, sz)?;
             self.cmp(sz, d, s);
             return Ok(());
@@ -1345,6 +1520,7 @@ impl<const G: u32> Cpu<G> {
         self.need(op, DATA_ALT)?;
         let ea = self.ea(bus, op, sz)?;
         let v = self.load(bus, ea, sz)? ^ self.d[dn] & mask(sz);
+        self.change(bus, op);
         self.logic(sz, v);
         self.store(bus, ea, sz, v)
     }
@@ -1356,30 +1532,33 @@ impl<const G: u32> Cpu<G> {
                 return self.bit_field(bus, op);
             }
             self.need(op, MEM_ALT)?;
-            self.clk(bus, 6);
             let ea = self.ea(bus, op, 2)?;
             let v = self.load(bus, ea, 2)?;
+            self.link(bus, 0, if matches!((op >> 9 & 3, left), (0, true) | (3, _)) { 4 } else { 2 }, 0);
             let v = self.shift(op >> 9 & 3, left, 2, v, 1);
             return self.store(bus, ea, 2, v);
         }
         let (kind, sz, r) = (op >> 3 & 3, size(op), op as usize & 7);
         let n = op >> 9 & 7;
-        let count = if op & 0x20 != 0 {
-            self.clk(bus, 2);
-            self.d[n as usize] & 63
-        } else if n == 0 {
-            8
-        } else {
-            n
+        let by_register = op & 0x20 != 0;
+        let count = match n {
+            _ if by_register => self.d[n as usize] & 63,
+            0 => 8,
+            n => n,
         };
-        self.clk(
-            bus,
-            match (kind, left) {
-                (0, true) | (3, _) => 6,
-                (2, _) => 10,
-                _ => 4,
-            },
-        );
+        let far = count > 8 * sz;
+        let (head, time) = match (kind, left, by_register) {
+            (0, true, false) => (2, 6),
+            (0, true, true) => (4, 8),
+            (0 | 1, _, false) => (4, 4),
+            (0, false, _) if far => (10, 10),
+            (1, ..) if far => (8, 8),
+            (0 | 1, ..) => (6, 6),
+            (3, _, false) => (4, 6),
+            (3, ..) => (6, 8),
+            _ => (10, 12),
+        };
+        self.link(bus, head, time, 0);
         let v = self.shift(kind, left, sz, self.d[r], count);
         self.set_d(r, sz, v);
         Ok(())
@@ -1401,18 +1580,20 @@ impl<const G: u32> Cpu<G> {
         let r = op as usize & 7;
         // The field, right-aligned, wherever it is.
         let (field, place) = if op & 0x38 == 0 {
-            self.clk(bus, 8);
+            let n = [8, 10, 14, 10, 14, 20, 14, 12][kind as usize];
+            self.link(bus, n, n, 0);
             if Self::M040 {
                 offset &= 31;
             }
             let up = self.d[r].rotate_left(offset as u32 & 31);
             (up >> (32 - width), None)
         } else {
-            let Ea::M(a, f) = self.ea(bus, op, 1)? else { unreachable!() };
-            self.clk(bus, 8);
+            let Ea::M(a, f) = self.ea_as::<CALCULATE_WORD, B>(bus, op, 1)? else { unreachable!() };
             let a = a.wrapping_add((offset >> 3) as u32);
             let skip = offset as u32 & 7;
             let n = (skip + width).div_ceil(8);
+            let time = if n > 4 { [10, 14, 14, 14, 14, 24, 14, 10] } else { [8, 10, 10, 10, 10, 20, 10, 8] };
+            self.link(bus, 6, time[kind as usize], NEVER);
             let mut v = self.rd(bus, a, f, n.min(4))? as u64;
             if n > 4 {
                 v = v << 8 | self.rd(bus, a.wrapping_add(4), f, 1)? as u64;
@@ -1443,6 +1624,7 @@ impl<const G: u32> Cpu<G> {
                     self.d[r] = up.rotate_right(offset as u32 & 31);
                 }
                 Some((a, f, n, v, low)) => {
+                    self.ends = 0;
                     let v = v & !((ones as u64) << low) | (new as u64) << low;
                     if n > 4 {
                         self.wr(bus, a, f, 4, (v >> 8) as u32)?;
