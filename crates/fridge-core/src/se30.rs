@@ -28,6 +28,10 @@ const E: u64 = 20;
 const HALF: u64 = CLOCK_HZ / io::HZ;
 /// Three clocks for an asynchronous bus cycle and one wait state.
 const MEMORY: u64 = 4;
+/// The address management unit of a Macintosh II takes one more: "the average RAM
+/// 32-bit access rate" is 3.13 MHz in Designing Cards and Drivers for the Macintosh
+/// II and Macintosh SE, and a fifth of the clock is 3.13 MHz.
+const MEMORY_II: u64 = MEMORY + 1;
 /// The screen's memory is two chips of 64K x 4 bits, so a bus cycle should move
 /// one byte. Worked out from the chips, not measured.
 const fn vram_time(size: u32) -> u64 {
@@ -471,7 +475,7 @@ impl Se30Bus {
     }
     /// A byte across one of the two windows that move SCSI data.
     fn scsi_data(&mut self, wait: bool, write: Option<u8>) -> Result<u8, BusError> {
-        self.pass(MEMORY);
+        self.pass(self.memory());
         if wait && !self.io.scsi.ready() {
             self.pass(BUS_TIMEOUT);
             return Err(BusError);
@@ -502,22 +506,22 @@ impl Se30Bus {
             1 => return Ok(self.via2_access(reg, write)),
             2 => {
                 let wait = self.scc_ready.saturating_sub(self.now);
-                self.pass(wait + MEMORY);
+                self.pass(wait + self.memory());
                 self.scc_ready = self.now + SCC_RECOVERY;
                 self.io.scc(a, self.now / HALF, write)
             }
             3 => self.scsi_data(true, write)?,
             8 => {
-                self.pass(MEMORY);
+                self.pass(self.memory());
                 self.io.scsi((a >> 4) as u8 & 7, false, write)
             }
             9 => self.scsi_data(false, write)?,
             10 => {
-                self.pass(MEMORY + write.is_none() as u64);
+                self.pass(self.memory() + write.is_none() as u64);
                 self.io.asc(a, write)
             }
             11 => {
-                self.pass(MEMORY);
+                self.pass(self.memory());
                 self.io.swim(reg, self.now / HALF, write)
             }
             _ => return self.unanswered(),
@@ -560,6 +564,15 @@ impl Se30Bus {
         let r = addr >> 28;
         (r == 4 || self.overlay && r < 4).then_some(addr as usize & 0x3_ffff)
     }
+    /// Clocks of a bus cycle.
+    #[inline(always)]
+    fn memory(&self) -> u64 {
+        if self.slots.is_some() {
+            MEMORY_II
+        } else {
+            MEMORY
+        }
+    }
     /// What the AMU makes of an address with 24 bits.
     #[inline(never)]
     fn lengthen(&self, addr: u32) -> u32 {
@@ -583,12 +596,12 @@ impl Se30Bus {
     fn slow_read(&mut self, addr: u32, size: u32) -> Result<u32, BusError> {
         if let Some(s) = self.slots.as_deref().filter(|s| s.card.here(addr)) {
             let v = s.card.read(addr, size);
-            self.cpu(MEMORY);
+            self.cpu(self.memory());
             return Ok(v);
         }
         match addr >> 28 {
             0..=3 => {
-                self.pass(MEMORY);
+                self.pass(self.memory());
                 Ok(u32::MAX >> (32 - 8 * size)) // empty bank
             }
             5 => {
@@ -617,11 +630,11 @@ impl Se30Bus {
             if s.card.write(addr, size, data) {
                 self.card_changed();
             }
-            self.cpu(MEMORY);
+            self.cpu(self.memory());
             return Ok(());
         }
         match addr >> 28 {
-            0..=4 => self.pass(MEMORY),
+            0..=4 => self.pass(self.memory()),
             5 => {
                 for i in 0..size {
                     self.io(addr + i, Some((data >> (8 * (size - 1 - i))) as u8))?;
@@ -661,12 +674,12 @@ impl Bus32 for Se30Bus {
     fn read(&mut self, addr: u32, size: u32, _fc: u8) -> Result<u32, BusError> {
         let addr = if self.short { self.lengthen(addr) } else { addr };
         if let Some(i) = self.rom_index(addr) {
-            self.cpu(MEMORY);
+            self.cpu(self.memory());
             return Ok(get(&self.rom, i, size));
         }
         if addr < 0x4000_0000 {
             if let Some(i) = self.ram_index(addr) {
-                self.cpu(MEMORY);
+                self.cpu(self.memory());
                 return Ok(get(&self.ram, i, size));
             }
         }
@@ -677,7 +690,7 @@ impl Bus32 for Se30Bus {
         let addr = if self.short { self.lengthen(addr) } else { addr };
         if addr < 0x4000_0000 && !self.overlay {
             if let Some(i) = self.ram_index(addr) {
-                self.cpu(MEMORY);
+                self.cpu(self.memory());
                 put(&mut self.ram, i, size, data);
                 return Ok(());
             }

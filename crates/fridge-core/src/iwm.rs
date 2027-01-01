@@ -10,8 +10,9 @@ use fridge_cpu::state;
 const MS: u64 = 7834;
 /// Time for one step of an 800K drive. The exact figure is not published. The
 /// ROM's recalibration waits 12 ms per step, halved to 6 ms for double-sided
-/// drives, and then fails with cantStepErr if the step is not finished.
-const STEP_TIME: u64 = 5 * MS;
+/// drives, and then fails with cantStepErr if the step is not finished. The
+/// Macintosh II's gives up after about 2 ms.
+const STEP_TIME: u64 = 3 * MS / 2;
 /// A SuperDrive takes the next step command soon after the last one: the SE/30
 /// ROM gives up after about 1 ms. It reports the end of the movement with its
 /// ready line instead. Both times are estimates.
@@ -69,7 +70,7 @@ impl Drive {
             0b0011 => self.disk.as_ref().is_some_and(|d| !d.write_protected),
             0b0100 => !self.motor,
             0b0101 => self.track != 0,
-            0b0110 if self.superdrive => self.switched,
+            0b0110 => self.switched,
             0b1010 => self.superdrive,
             // Two pulses of 2 ms per revolution.
             0b0111 if self.mfm => self.spinning() && now % (100 * MS) < 2 * MS,
