@@ -144,9 +144,9 @@ impl Manager {
             }
             0x03 => answer.extend(rtc.seconds.to_be_bytes()),
             0x09 => rtc.seconds = (word(0) as u32) << 16 | word(2) as u32,
-            0x07 => answer.extend((word(0)..256).map(|a| rtc.pram[a])),
+            0x07 => answer.extend((word(0) & 255..256).map(|a| rtc.pram[a])),
             0x0c => {
-                for (a, &v) in (word(0)..256).zip(data.iter().skip(2)) {
+                for (a, &v) in (word(0) & 255..256).zip(data.iter().skip(2)) {
                     rtc.pram[a] = v;
                 }
             }

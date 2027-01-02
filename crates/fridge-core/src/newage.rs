@@ -132,7 +132,7 @@ fn layout(d: &Drive) -> (u64, u64, impl Fn(u64) -> u8) {
 }
 /// The first sector from now on that `wanted` accepts: its number, when it
 /// begins and when it is over.
-fn next_sector(d: &Drive, now: u64, wanted: impl Fn(u8) -> bool) -> Option<(u8, u64, u64)> {
+pub(crate) fn next_sector(d: &Drive, now: u64, wanted: impl Fn(u8) -> bool) -> Option<(u8, u64, u64)> {
     let (n, turn, number) = layout(d);
     let start = |i: u64| (i * turn).div_ceil(n);
     let first = (now * n).div_ceil(turn);

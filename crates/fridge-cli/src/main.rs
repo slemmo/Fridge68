@@ -17,11 +17,11 @@ const USAGE: &str = "\
 usage: fridge68 --rom FILE [options]
 
 The ROM decides which Mac this is: Plus, SE, SE FDHD, Classic, II, SE/30,
-IIsi, IIci or Quadra 605, 700, 800 or 840AV.
+IIsi, IIci, Quadra 605, 700, 800 or 840AV, or Power Macintosh 6100.
 
   --ram MB            1, 2, 2.5 or 4 (default 4); up to 128 in the SE/30 and
                       IIci, 8 to 136 in the Quadra 800,
-                      8 to 128 in the Quadra 840AV
+                      8 to 128 in the Quadra 840AV, 8 to 136 in the 6100
   --accelerate N      processor N times as fast; everything else as usual
   --floppy FILE       disk in the internal drive (repeat for the external one)
   --hd ID=FILE        SCSI hard disk image, opened read-only unless --write
@@ -30,10 +30,10 @@ IIsi, IIci or Quadra 605, 700, 800 or 840AV.
   --monitor N         0 multiple scan, 1 13-inch, 2 12-inch, 3 16-inch, 4 19-inch,
                       5 21-inch, 6 portrait
   --test-sound        a tone of 440 Hz, and 660 Hz every other half second, at
-                      the sound input (Quadra 840AV)
+                      the sound input (Quadra 840AV, 6100)
   --test-video        a moving test picture at the video socket (Quadra 840AV)
   --card              our own graphics card in a slot, with up to 2560 x 1440, in
-                      place of the built-in video (IIci, IIsi, Quadras)
+                      place of the built-in video (IIci, IIsi, Quadras, 6100)
   --mac-ii            a Macintosh II with the SE/30's ROM, which was its upgrade
                       for 1.44 MB floppies
   --no-fpu            without the floating-point unit, as an IIsi was sold

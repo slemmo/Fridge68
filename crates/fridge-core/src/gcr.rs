@@ -82,20 +82,13 @@ pub struct Sector<'a> {
     pub data: &'a [u8],
 }
 
-fn put_sector(out: &mut Vec<u8>, s: &Sector) {
-    let gcr = |v: u8| CODE[v as usize & 63];
-    let track = s.track as u8 & 0x3f;
-    let side = (s.side as u8) << 5 | (s.track >> 6) as u8;
-    let sector = s.number as u8;
-    out.extend([0xd5, 0xaa, 0x96]);
-    out.extend([track, sector, side, s.format, track ^ sector ^ side ^ s.format].map(gcr));
-    out.extend([0xde, 0xaa, 0xff]);
-    out.extend(SYNC);
-    out.push(0xff);
-
-    out.extend([0xd5, 0xaa, 0xad, gcr(sector)]);
+/// What follows the mark of a sector's data, in 6-bit values: the number of the
+/// sector, tags and data, and the checksum.
+pub fn body_code(number: usize, tag: &[u8], data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(704);
+    out.push(number as u8);
     let mut sums = Sums::default();
-    let mut bytes = s.tag.iter().chain(s.data).copied();
+    let mut bytes = tag.iter().chain(data).copied();
     while let Some(a) = bytes.next() {
         let b = bytes.next().unwrap();
         sums.rotate();
@@ -108,11 +101,27 @@ fn put_sector(out: &mut Vec<u8>, s: &Sector) {
             sums.add_c(c);
             c ^ sums.b as u8
         });
-        out.extend([gcr(high_bits(a, b, c.unwrap_or(0))), gcr(a), gcr(b)]);
-        out.extend(c.map(gcr));
+        out.extend([high_bits(a, b, c.unwrap_or(0)), a & 63, b & 63]);
+        out.extend(c.map(|c| c & 63));
     }
     let (a, b, c) = (sums.a as u8, sums.b as u8, sums.c as u8);
-    out.extend([high_bits(a, b, c), a, b, c].map(gcr));
+    out.extend([high_bits(a, b, c), a & 63, b & 63, c & 63]);
+    out
+}
+
+fn put_sector(out: &mut Vec<u8>, s: &Sector) {
+    let gcr = |v: u8| CODE[v as usize & 63];
+    let track = s.track as u8 & 0x3f;
+    let side = (s.side as u8) << 5 | (s.track >> 6) as u8;
+    let sector = s.number as u8;
+    out.extend([0xd5, 0xaa, 0x96]);
+    out.extend([track, sector, side, s.format, track ^ sector ^ side ^ s.format].map(gcr));
+    out.extend([0xde, 0xaa, 0xff]);
+    out.extend(SYNC);
+    out.push(0xff);
+
+    out.extend([0xd5, 0xaa, 0xad]);
+    out.extend(body_code(s.number, s.tag, s.data).into_iter().map(gcr));
     out.extend([0xde, 0xaa, 0xff]);
 }
 
@@ -237,7 +246,11 @@ pub struct Decoded {
 
 fn decode_body(table: &[u8; 256], code: &[u8]) -> Option<Vec<u8>> {
     let n: Vec<u8> = code.iter().map(|&c| table[c as usize]).collect();
-    if n.iter().any(|&v| v > 63) {
+    read_code(&n)
+}
+/// Tags and data from 703 6-bit values, if the checksum is right.
+pub fn read_code(n: &[u8]) -> Option<Vec<u8>> {
+    if n.len() < 703 || n.iter().any(|&v| v > 63) {
         return None;
     }
     let mut out = Vec::with_capacity(SECTOR + TAG + 1);

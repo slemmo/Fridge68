@@ -336,6 +336,10 @@ impl Scsi96 {
         }
         0
     }
+    /// What a transfer left in the FIFO also comes through the window.
+    pub fn rest(&mut self) -> u8 {
+        self.fifo.pop_front().unwrap_or(0)
+    }
     /// After each access: has the transfer come to its end?
     pub fn window_done(&mut self, bus: &mut Scsi, now: u64) {
         match self.dma {

@@ -1,8 +1,11 @@
 //! Fridge68 hardware core. No UI and no host I/O beyond disk image files.
 
+pub mod amic_net;
 pub mod adb;
+pub mod ariel;
 pub mod asc;
 pub mod av;
+pub mod awacs;
 pub mod card;
 pub mod cdrom;
 pub mod civic;
@@ -26,6 +29,7 @@ pub mod mfm;
 pub mod model;
 pub mod newage;
 pub mod pace;
+pub mod pdm;
 pub mod plus;
 pub mod psc;
 pub mod quadra;
@@ -40,6 +44,7 @@ pub mod se30;
 pub mod sonic;
 pub mod sound_in;
 pub mod swim;
+pub mod swim3;
 pub mod via;
 pub mod video_in;
 
@@ -47,6 +52,7 @@ pub use av::MacAv;
 pub use iici::MacIici;
 pub use machine::Machine;
 pub use model::Model;
+pub use pdm::MacPdm;
 pub use plus::MacPlus;
 pub use quadra::MacQuadra;
 pub use se::MacSe;

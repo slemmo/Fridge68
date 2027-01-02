@@ -100,7 +100,7 @@ struct Configuration: Codable, Equatable {
     }
 
     /// Unless the user has chosen, only the Quadras have one.
-    var hasCD: Bool { cdDrive ?? mac.quadra }
+    var hasCD: Bool { cdDrive ?? mac.needsSystem7 }
     /// Unless the user has chosen, a Mac with an Ethernet port is connected.
     var hasNetwork: Bool { mac.ethernet && network ?? true }
     var usesMicrophone: Bool { mac.soundInput && microphone ?? false }
@@ -115,7 +115,7 @@ struct Configuration: Codable, Equatable {
     }
     /// In words.
     var display: String {
-        mac.colour ? connected.name : "Built-in black and white, 512 × 342"
+        mac.colour ? connected.name(on: mac) : "Built-in black and white, 512 × 342"
     }
     /// Apple's CD-ROM drives use 3. Another one if a hard disk has it.
     var cdSCSIID: Int? {

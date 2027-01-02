@@ -42,6 +42,14 @@ impl Pace {
         self.saved += clocks - (t >> 16);
         t >> 16
     }
+    /// For how many clocks the processor can run before `until`, without a change of speed.
+    pub fn free(&self, now: u64, until: u64) -> u64 {
+        if self.fast(now) {
+            return (until.saturating_sub(now).min(1 << 40) * EXACT as u64 / self.step as u64).max(1);
+        }
+        let until = if self.step == EXACT { until } else { until.min(self.exact_until) };
+        until.saturating_sub(now).max(1)
+    }
     /// Keep the original speed until then.
     #[inline]
     pub fn hold(&mut self, until: u64) {

@@ -211,8 +211,8 @@ private struct AboutPage: View {
     var body: some View {
         Page {
             Text("Fridge68").font(.largeTitle.bold())
-            Text("A 68k Macintosh emulator, written from scratch.")
-            Note("This version emulates Macs from the Plus to the Quadra 840AV. You need your own ROM and system disks.")
+            Text("A 68k and early Power Macintosh emulator, written from scratch.")
+            Note("This version emulates Macs from the Plus to the Quadra 840AV, and the Power Macintosh 6100. You need your own ROM and system disks.")
             Note("Free software under the GNU General Public License, version 3, without any warranty.")
             Link("github.com/slemmo/Fridge68", destination: URL(string: "https://github.com/slemmo/Fridge68")!)
         }
@@ -331,7 +331,7 @@ private struct MemoryPage: View {
                         Text(kb % 1024 == 0 ? "\(kb / 1024) MB" : "2.5 MB").tag(kb)
                     }
                 }
-                if emulator.configuration.mac.quadra {
+                if emulator.configuration.mac.needsSystem7 {
                     Toggle("Hurry through the memory test", isOn: Binding(
                         get: { !(emulator.configuration.fullTest ?? false) },
                         set: { emulator.configuration.fullTest = !$0 }))
@@ -425,7 +425,7 @@ private struct HardDiskPage: View {
                     }
                 }
                 Note(
-                    emulator.configuration.mac.quadra
+                    emulator.configuration.mac.needsSystem7
                         ? "Initialize a new disk with Drive Setup, which is on the Mac OS 8.1 CD in Utilities."
                         : "Initialize a new disk with Apple HD SC Setup, which is on the System 6 disk Utilities 1.")
                 Note("Images from Basilisk II and Mini vMac work too, if they hold an HFS volume.")
@@ -523,7 +523,7 @@ private struct NetworkPage: View {
                 Note("It can also reach other devices on your network, and macOS may ask you to allow that. Nothing outside can connect to the emulated Mac.")
                 Note("Browsers from that time cannot open most of today's websites, because those need newer encryption.")
             } else {
-                Note("Fridge68 emulates the Ethernet port of the Quadra 700, 800 and 840AV. The \(c.mac.name) has no network connection yet.")
+                Note("Fridge68 emulates the Ethernet port of the Quadra 700, 800 and 840AV and the Power Macintosh 6100. The \(c.mac.name) has no network connection yet.")
             }
         }
     }
@@ -570,7 +570,7 @@ private struct DisplayPage: View {
             .pickerStyle(.radioGroup)
             if c.mac.colour {
                 Picker("Monitor", selection: Binding(get: { c.connected }, set: { c.monitor = $0 })) {
-                    ForEach(c.mac.monitors) { Text($0.name).tag($0) }
+                    ForEach(c.mac.monitors) { Text($0.name(on: c.mac)).tag($0) }
                 }
                 if c.connected == .card {
                     Note("This card never existed. It has 15 sizes from 640 × 480 to 2560 × 1440, up to millions of colours, and memory as fast as the Mac's own." + (c.mac == .ii ? " The Macintosh II has no video without a card." : " It takes the place of the built-in video."))

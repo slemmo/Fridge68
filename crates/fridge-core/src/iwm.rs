@@ -59,7 +59,7 @@ impl Drive {
     }
     /// The RD line while a status register is selected. `reg` is
     /// CA2 CA1 CA0 SEL.
-    fn sense(&self, reg: u8, now: u64) -> bool {
+    pub(crate) fn sense(&self, reg: u8, now: u64) -> bool {
         if !self.connected {
             return true;
         }
@@ -72,6 +72,7 @@ impl Drive {
             0b0101 => self.track != 0,
             0b0110 => self.switched,
             0b1010 => self.superdrive,
+            0b1011 if self.superdrive => self.mfm,
             // Two pulses of 2 ms per revolution.
             0b0111 if self.mfm => self.spinning() && now % (100 * MS) < 2 * MS,
             // The read data lines of the two heads; in MFM mode they carry the

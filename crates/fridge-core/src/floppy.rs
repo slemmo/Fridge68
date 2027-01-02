@@ -156,12 +156,21 @@ impl Floppy {
         let b = self.place(track, side, sector)?;
         Some(&self.data[b * 512..][..512])
     }
+    /// The data of a GCR sector with its tags, as it comes from the disk: see `gcr::body_code`.
+    pub fn sector_code(&mut self, track: usize, side: usize, sector: usize) -> Option<Vec<u8>> {
+        self.flush();
+        let b = self.place(track, side, sector)?;
+        Some(gcr::body_code(sector, &self.tags[b * 12..][..12], &self.data[b * 512..][..512]))
+    }
     /// Write one without tags. Nothing happens if the track has no such sector.
     pub fn put_sector(&mut self, track: usize, side: usize, sector: usize, data: &[u8; 512]) {
+        self.put_tagged(track, side, sector, &[0; 12], data);
+    }
+    pub fn put_tagged(&mut self, track: usize, side: usize, sector: usize, tag: &[u8], data: &[u8]) {
         self.flush();
         let Some(b) = self.place(track, side, sector) else { return };
         self.data[b * 512..][..512].copy_from_slice(data);
-        self.tags[b * 12..][..12].fill(0);
+        self.tags[b * 12..][..12].copy_from_slice(tag);
         self.tracks[track * 2 + side] = None;
         self.mfm_tracks[track * 2 + side] = None;
         self.modified = true;
