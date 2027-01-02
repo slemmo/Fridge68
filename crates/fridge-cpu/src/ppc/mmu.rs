@@ -28,7 +28,7 @@ impl Ppc {
         let user = if self.msr & msr::PR != 0 { USER } else { 0 };
         let common = self.generation * GENERATION | PRESENT | user;
         self.context = [msr::IR, msr::DR].map(|m| if self.msr & m != 0 { common | MAPPED } else { common });
-        self.line = u64::MAX;
+        self.line = u32::MAX;
     }
     /// After anything about the addresses has changed.
     pub(super) fn forget_pages(&mut self) {
@@ -45,7 +45,7 @@ impl Ppc {
             t[i % TLB].tag = 0;
             t[(i ^ TLB / 2) % TLB].tag = 0;
         }
-        self.line = u64::MAX;
+        self.line = u32::MAX;
     }
 
     /// The physical address, and if it is kept out of the cache. Or why not.
@@ -141,11 +141,10 @@ impl Ppc {
 
     #[inline(always)]
     pub(super) fn fetch<B: PpcBus>(&mut self, b: &mut B) -> Run<u32> {
-        if (self.pc >> 5) as u64 != self.line {
+        if self.pc >> 5 != self.line {
             self.new_line(b)?;
         }
-        let i = self.line_at + (self.pc & 28) as usize;
-        Ok(u32::from_be_bytes(b.memory()[i..i + 4].try_into().unwrap()))
+        Ok(self.code[(self.pc >> 2 & 7) as usize])
     }
     #[inline(never)]
     fn new_line<B: PpcBus>(&mut self, b: &mut B) -> Run<()> {
@@ -161,8 +160,11 @@ impl Ppc {
         };
         let place = at & !0xfff | self.pc & 0xfe0;
         self.touch(b, place, at & 0xfff, false);
-        self.line = (self.pc >> 5) as u64;
-        self.line_at = place as usize;
+        self.line = self.pc >> 5;
+        let bytes: &[u8; 32] = b.memory()[place as usize..][..32].try_into().unwrap();
+        for (i, c) in self.code.iter_mut().enumerate() {
+            *c = u32::from_be_bytes([bytes[4 * i], bytes[4 * i + 1], bytes[4 * i + 2], bytes[4 * i + 3]]);
+        }
         Ok(())
     }
 
@@ -206,6 +208,7 @@ impl Ppc {
         match self.look_up(b, a, READ)? {
             Ok(_) => self.read(b, a),
             Err(pa) => {
+                self.tell_time(b);
                 for (i, part) in out.chunks_mut(if pa & 3 == 0 { 4 } else { N.min(4) }).enumerate() {
                     let n = part.len() as u32;
                     let v = b.read(pa.wrapping_add(4 * i as u32), n);
@@ -229,6 +232,7 @@ impl Ppc {
         match self.look_up(b, a, WRITE)? {
             Ok(_) => self.write(b, a, v),
             Err(pa) => {
+                self.tell_time(b);
                 for (i, part) in v.chunks(4).enumerate() {
                     let n = part.len() as u32;
                     let v = part.iter().fold(0, |v, &x| v << 8 | x as u32);

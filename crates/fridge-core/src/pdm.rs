@@ -276,7 +276,10 @@ impl Machine for MacPdm {
     fn run_frame(&mut self) {
         let f = self.frames();
         while self.frames() == f {
-            self.step();
+            self.cpu.run_free(&mut self.bus);
+            if self.bus.restart {
+                self.reset();
+            }
         }
     }
     fn reset(&mut self) {
@@ -841,6 +844,9 @@ impl PpcBus for PdmBus {
     fn pass(&mut self, clocks: u64) {
         let t = self.pace.time(self.now, clocks);
         self.wait(t);
+    }
+    fn free(&self, until: u64) -> u64 {
+        self.pace.free(self.now, until.min(self.next))
     }
     fn line_time(&self, rom: bool, write_back: bool) -> u64 {
         if rom {

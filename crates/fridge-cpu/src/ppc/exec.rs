@@ -38,6 +38,13 @@ fn mask(from: u32, to: u32) -> u32 {
         a | b
     }
 }
+/// Four bits for each of 8.
+#[inline(always)]
+fn spread(v: u32) -> u32 {
+    let v = (v | v << 12) & 0x000f_000f;
+    let v = (v | v << 6) & 0x0303_0303;
+    ((v | v << 3) & 0x1111_1111) * 15
+}
 /// How long a multiplication takes on the 601, by the size of a factor.
 #[inline(always)]
 fn multiply_time(v: u32) -> u64 {
@@ -259,9 +266,12 @@ impl Ppc {
 
     // ---- special registers --------------------------------------------------------------
 
-    fn get_spr(&mut self, op: u32, b: &impl PpcBus) -> Run<u32> {
+    fn get_spr(&mut self, op: u32, b: &mut impl PpcBus) -> Run<u32> {
         let n = ra(op) | rb(op) << 5;
         let p601 = self.is_601();
+        if matches!(n, 4..=6 | 20..=22 | 268 | 269) {
+            self.tell_time(b);
+        }
         Ok(match n {
             1 => self.xer,
             8 => self.lr,
@@ -285,9 +295,12 @@ impl Ppc {
             }
         })
     }
-    fn put_spr(&mut self, op: u32, b: &impl PpcBus) -> Run<()> {
+    fn put_spr(&mut self, op: u32, b: &mut impl PpcBus) -> Run<()> {
         let (n, v) = (ra(op) | rb(op) << 5, self.gpr[rd(op)]);
         let p601 = self.is_601();
+        if matches!(n, 20..=22 | 284 | 285) {
+            self.tell_time(b);
+        }
         match n {
             1 => self.xer = v & if p601 { 0xe000_ff7f } else { 0xe000_007f },
             8 | 9 => {
@@ -684,7 +697,18 @@ impl Ppc {
         Ok(())
     }
 
+    #[inline(always)]
     fn run_19(&mut self, op: u32) -> Run<()> {
+        if op == 0x4e80_0020 {
+            // blr
+            self.clock = self.clock.max(self.link_ready);
+            self.jump(self.lr);
+            return Ok(());
+        }
+        self.run_other_19(op)
+    }
+    #[inline(never)]
+    fn run_other_19(&mut self, op: u32) -> Run<()> {
         let bit = |cr: u32, n: u32| cr << (n & 31) >> 31;
         let (x, y) = (bit(self.cr, op >> 16), bit(self.cr, op >> 11));
         let v = match op >> 1 & 0x3ff {
@@ -721,6 +745,8 @@ impl Ppc {
                 return Ok(());
             }
             150 => {
+                // What was fetched already is fetched again.
+                self.line = u32::MAX;
                 self.clock += 6;
                 return Ok(());
             }
@@ -946,6 +972,20 @@ impl Ppc {
                 self.clock += 1;
                 self.write(b, place(), (self.fpr[rd(op)] as u32).to_be_bytes())?;
             }
+            // The link and count registers.
+            467 if op & 0x1e_f800 == 8 << 16 => {
+                self.need(rd(op) as u32);
+                self.clock += 1;
+                *(if op & 1 << 16 == 0 { &mut self.lr } else { &mut self.ctr }) = s;
+                self.link_ready = self.clock + 2;
+            }
+            144 => {
+                self.need(rd(op) as u32);
+                self.clock += 1;
+                let m = spread(op >> 12 & 0xff);
+                self.cr = self.cr & !m | s & m;
+                self.cr_ready = self.clock + 1;
+            }
             _ => return self.run_rare_31(b, op, code, place()),
         }
         Ok(())
@@ -992,7 +1032,11 @@ impl Ppc {
                 self.supervisor()?;
                 self.probe(b, a, true)?;
             }
-            246 | 278 | 982 | 598 | 854 => self.clock += 1,
+            246 | 278 | 598 | 854 => self.clock += 1,
+            982 => {
+                self.line = u32::MAX;
+                self.clock += 1;
+            }
             1014 => {
                 let a = a & !31;
                 match self.probe(b, a, true)? {
@@ -1002,11 +1046,6 @@ impl Ppc {
             }
             // Special registers.
             19 => self.gpr[rd(op)] = self.cr,
-            144 => {
-                let m = (0..8).filter(|i| op >> (12 + i) & 1 != 0).fold(0, |m, i| m | 15 << (4 * i));
-                self.cr = self.cr & !m | s & m;
-                self.cr_ready = self.clock + 1;
-            }
             512 => {
                 let c = self.xer >> 28;
                 self.xer &= 0x0fff_ffff;
@@ -1014,6 +1053,7 @@ impl Ppc {
             }
             339 => self.gpr[rd(op)] = self.get_spr(op, b)?,
             371 if !self.is_601() => {
+                self.tell_time(b);
                 let t = self.time_value(b);
                 self.gpr[rd(op)] = if rb(op) << 5 | ra(op) == 269 { (t >> 32) as u32 } else { t as u32 };
             }

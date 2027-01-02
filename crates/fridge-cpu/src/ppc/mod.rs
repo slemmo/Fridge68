@@ -33,8 +33,11 @@ pub trait PpcBus {
     /// After an access to a device: memory is somewhere else now.
     fn take_moved(&mut self) -> bool;
     fn now(&self) -> u64;
-    /// The processor is busy.
+    /// The processor was busy.
     fn pass(&mut self, clocks: u64);
+    /// For how many clocks it can go on by itself, before `until` or something else
+    /// happens. At least 1.
+    fn free(&self, until: u64) -> u64;
     /// Clocks that the processor waits for a line of its cache, and for a single
     /// access to memory.
     fn line_time(&self, rom: bool, write_back: bool) -> u64;
@@ -152,13 +155,16 @@ pub struct Ppc {
     generation: u32,
     /// Below the tags of pages for instructions and data.
     context: [u32; 2],
-    /// The 32 bytes that instructions come from: address / 32 and their place.
-    line: u64,
-    line_at: usize,
+    /// The 32 bytes that instructions come from: address / 32, and the instructions.
+    line: u32,
+    code: [u32; 8],
 
     cache: Cache,
     /// The processor's own clocks, which an accelerated Mac makes shorter.
     clock: u64,
+    /// Up to where the bus knows about it, and where to look around again.
+    passed: u64,
+    limit: u64,
     /// A loaded register can't be used at once.
     loaded: (u32, u64),
     cr_ready: u64,
@@ -201,10 +207,12 @@ impl Ppc {
             tlb: [[Entry { tag: 0, at: 0 }; TLB]; 3],
             generation: 1,
             context: [0; 2],
-            line: u64::MAX,
-            line_at: 0,
+            line: u32::MAX,
+            code: [0; 8],
             cache: Cache { lines: [[0; 8]; 64] },
             clock: 0,
+            passed: 0,
+            limit: 0,
             loaded: (0, 0),
             cr_ready: 0,
             link_ready: 0,
@@ -233,6 +241,7 @@ impl Ppc {
     // ---- exceptions ---------------------------------------------------------------
 
     fn set_msr(&mut self, v: u32) {
+        self.limit = 0;
         self.msr = v & if self.is_601() { 0xff70 } else { 0x5_ff73 };
         self.new_context();
     }
@@ -319,26 +328,54 @@ impl Ppc {
 
     // ---- running ----------------------------------------------------------------------
 
-    #[inline]
+    /// One instruction.
     pub fn step<B: PpcBus>(&mut self, b: &mut B) {
+        self.look_around(b);
+        let tracing = self.msr & msr::SE != 0;
+        if self.one(b) && tracing && self.msr & msr::SE != 0 {
+            self.traced();
+        }
+        self.tell_time(b);
+    }
+    /// Instructions until something happens outside of the processor.
+    pub fn run_free<B: PpcBus>(&mut self, b: &mut B) {
+        if self.msr & msr::SE != 0 {
+            return self.step(b);
+        }
+        self.look_around(b);
+        self.limit = self.clock + b.free(self.alarm);
+        while self.clock < self.limit {
+            self.one(b);
+        }
+        self.tell_time(b);
+    }
+    #[inline]
+    fn look_around<B: PpcBus>(&mut self, b: &mut B) {
         if b.now() >= self.alarm {
             self.alarm_rings(b);
         }
-        let before = self.clock;
         if self.msr & msr::EE != 0 && (b.interrupt() | self.dec_pending) {
             self.interrupted(b);
         }
+    }
+    /// False if it was not done, or is none to be traced.
+    #[inline(always)]
+    fn one<B: PpcBus>(&mut self, b: &mut B) -> bool {
         self.instructions += 1;
-        if let Ok(op) = self.fetch(b) {
-            self.next = self.pc.wrapping_add(4);
-            if self.run(b, op).is_ok() {
-                self.pc = self.next;
-                if self.msr & msr::SE != 0 && op >> 26 != 19 {
-                    self.traced();
-                }
-            }
+        let Ok(op) = self.fetch(b) else { return false };
+        self.next = self.pc.wrapping_add(4);
+        if self.run(b, op).is_err() {
+            return false;
         }
-        b.pass(self.clock - before);
+        self.pc = self.next;
+        op >> 26 != 19
+    }
+    /// Before the processor asks the bus for anything: it has to know the time.
+    /// The answer can matter at once, so `run_free` ends.
+    fn tell_time<B: PpcBus>(&mut self, b: &mut B) {
+        b.pass(self.clock - self.passed);
+        self.passed = self.clock;
+        self.limit = 0;
     }
     #[cold]
     #[inline(never)]

@@ -30,6 +30,9 @@ impl PpcBus for Flat {
     fn pass(&mut self, clocks: u64) {
         self.now += clocks;
     }
+    fn free(&self, until: u64) -> u64 {
+        until.saturating_sub(self.now).max(1)
+    }
     fn line_time(&self, _: bool, _: bool) -> u64 {
         20
     }
@@ -65,6 +68,7 @@ fn start(kind: Kind) -> (Ppc, Flat) {
 fn one(c: &mut Ppc, b: &mut Flat, op: u32) {
     c.pc = 0x1000;
     b.put(0x1000, &[op]);
+    c.line = u32::MAX;
     c.step(b);
 }
 
