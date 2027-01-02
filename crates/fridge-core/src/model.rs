@@ -1,6 +1,6 @@
 //! The Macs that can be emulated, and how to tell their ROMs apart.
 
-use crate::{MacAv, MacIi, MacIici, MacPlus, MacQuadra, MacSe, MacSe30, Machine};
+use crate::{MacAv, MacIi, MacIici, MacPdm, MacPlus, MacQuadra, MacSe, MacSe30, Machine};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Model {
@@ -16,10 +16,11 @@ pub enum Model {
     Quadra605 = 10,
     Quadra840av = 11,
     Ii = 12,
+    PowerMac6100 = 13,
 }
 
 /// Checksum, model, description.
-const ROMS: [(u32, Model, &str); 15] = [
+const ROMS: [(u32, Model, &str); 16] = [
     (0x4d1e_eee1, Model::Plus, "Mac Plus ROM version 1"),
     (0x4d1e_eae1, Model::Plus, "Mac Plus ROM version 2"),
     (0x4d1f_8172, Model::Plus, "Mac Plus ROM version 3"),
@@ -35,10 +36,11 @@ const ROMS: [(u32, Model, &str); 15] = [
     (0xff74_39ee, Model::Quadra605, "Quadra 605 ROM (also used in the LC 475 and LC 575)"),
     (0xf1ac_ad13, Model::Quadra800, "Quadra 800 ROM (also used in the Centris 610 and 650)"),
     (0x5bf1_0fd1, Model::Quadra840av, "Quadra 840AV ROM (also used in the Centris 660AV)"),
+    (0x9feb_69b3, Model::PowerMac6100, "Power Mac 6100 ROM (also used in the 7100 and 8100)"),
 ];
 
 impl Model {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Plus,
         Self::Se,
         Self::SeFdhd,
@@ -51,6 +53,7 @@ impl Model {
         Self::Quadra700,
         Self::Quadra800,
         Self::Quadra840av,
+        Self::PowerMac6100,
     ];
     /// Which Mac a ROM is for, after checking its built-in checksum.
     pub fn of_rom(rom: &[u8]) -> Result<(Self, &'static str), String> {
@@ -58,8 +61,14 @@ impl Model {
         let Some(&(_, model, name)) = ROMS.iter().find(|r| r.0 == stored) else {
             return Err("This is not a ROM of a Mac that Fridge68 can emulate yet.".into());
         };
-        // The second half of a Classic's ROM is a disk, and does not count.
-        let counted = &rom[4..if model == Model::Classic { rom.len().min(0x4_0000) } else { rom.len() }];
+        // The second half of a Classic's ROM is a disk, and does not count. The
+        // last megabyte of a Power Mac's is for the PowerPC.
+        let end = match model {
+            Model::Classic => 0x4_0000,
+            Model::PowerMac6100 => 0x30_0000,
+            _ => rom.len(),
+        };
+        let counted = &rom[4..rom.len().min(end)];
         let sum = counted.chunks_exact(2).fold(0u32, |s, w| s.wrapping_add(u16::from_be_bytes([w[0], w[1]]) as u32));
         if sum != stored || rom.len() != model.rom_size() {
             return Err(format!("{name}, but the file is damaged."));
@@ -73,6 +82,7 @@ impl Model {
             Self::Classic | Self::Iisi | Self::Iici => 0x8_0000,
             Self::Quadra605 | Self::Quadra700 | Self::Quadra800 => 0x10_0000,
             Self::Quadra840av => 0x20_0000,
+            Self::PowerMac6100 => 0x40_0000,
         }
     }
     /// Memory sizes that this Mac takes, in KB.
@@ -105,6 +115,7 @@ impl Model {
             Self::Quadra700 => &[4 * M, 8 * M, 20 * M],
             Self::Quadra800 => &[8 * M, 12 * M, 16 * M, 24 * M, 32 * M, 40 * M, 72 * M, 136 * M],
             Self::Quadra840av => &[8 * M, 16 * M, 32 * M, 64 * M, 128 * M],
+            Self::PowerMac6100 => &[8 * M, 16 * M, 24 * M, 40 * M, 72 * M, 136 * M],
         }
     }
     pub fn build(self, rom: Vec<u8>, ram_size: usize) -> Result<Box<dyn Machine>, String> {
@@ -116,6 +127,7 @@ impl Model {
             Self::Iisi | Self::Iici => Box::new(MacIici::new(self, rom, ram_size)?),
             Self::Quadra605 | Self::Quadra700 | Self::Quadra800 => Box::new(MacQuadra::new(self, rom, ram_size)?),
             Self::Quadra840av => Box::new(MacAv::new(rom, ram_size)?),
+            Self::PowerMac6100 => Box::new(MacPdm::new(rom, ram_size)?),
         })
     }
 }

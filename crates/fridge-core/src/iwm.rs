@@ -59,7 +59,7 @@ impl Drive {
     }
     /// The RD line while a status register is selected. `reg` is
     /// CA2 CA1 CA0 SEL.
-    fn sense(&self, reg: u8, now: u64) -> bool {
+    pub(crate) fn sense(&self, reg: u8, now: u64) -> bool {
         if !self.connected {
             return true;
         }
