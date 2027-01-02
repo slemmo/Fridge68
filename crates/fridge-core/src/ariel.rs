@@ -110,7 +110,8 @@ impl Ariel {
         } else {
             self.screen.finish(width, t.height, if on { depth } else { 1 }, if on { row } else { 80 }, colors);
         }
-        self.blanking = true;
+        // Switched off, it has no interrupts either.
+        self.blanking |= self.mode & 0x80 == 0;
         self.due = self.line_end(t.total[1] as usize);
     }
     pub fn picture(&self) -> Picture<'_> {
@@ -145,7 +146,10 @@ impl Ariel {
     }
     pub fn video(&mut self, reg: u32, write: Option<u8>) -> u8 {
         match (reg, write) {
-            (0, Some(v)) => self.mode = v,
+            (0, Some(v)) => {
+                self.mode = v;
+                self.blanking &= v & 0x80 == 0;
+            }
             (1, Some(v)) => self.depth = v & 7,
             (2, Some(v)) => self.sense = v & 15,
             (0, None) => return self.mode,

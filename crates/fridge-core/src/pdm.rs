@@ -4,6 +4,7 @@
 //! and memory, and shows a part of main memory as the picture. The small chips
 //! are those of the last Quadras. Time is in clocks of the processor.
 
+use crate::amic_net::Packets;
 use crate::ariel::Ariel;
 use crate::awacs::Awacs;
 use crate::card::Card;
@@ -20,6 +21,7 @@ use crate::rtc::Rtc;
 use crate::screen::Monitor;
 use crate::scsi::Scsi;
 use crate::scsi96::Scsi96;
+use crate::sound_in::SoundIn;
 use crate::swim3::Swim3;
 use fridge_cpu::ppc::{msr, Kind, Page, Ppc, PpcBus};
 use fridge_cpu::state::{self, State};
@@ -174,6 +176,7 @@ pub struct PdmBus {
     dma_base: u32,
     scsi_dma: Channel,
     floppy_dma: Channel,
+    packets: Packets,
     /// Registers of AMIC that do nothing here.
     others: [u8; 0x100],
 }
@@ -239,6 +242,7 @@ impl MacPdm {
             dma_base: 0,
             scsi_dma: Channel::default(),
             floppy_dma: Channel::default(),
+            packets: Packets::default(),
             others: [0; 0x100],
         };
         bus.place_banks();
@@ -303,6 +307,12 @@ impl Machine for MacPdm {
     fn set_monitor(&mut self, m: Monitor) {
         self.bus.ariel.monitor = m;
     }
+    fn install_card(&mut self) -> bool {
+        self.set_monitor(Monitor::None);
+        self.bus.card = Some(Box::new(Card::new(CARD_SLOT, HZ)));
+        self.bus.reschedule();
+        true
+    }
     fn picture_changed(&mut self) -> bool {
         self.bus.card.as_mut().is_none_or(|c| c.changed())
     }
@@ -337,6 +347,9 @@ impl Machine for MacPdm {
     }
     fn ethernet(&mut self) -> Option<&mut Cable> {
         Some(&mut self.bus.mace.cable)
+    }
+    fn sound_in(&mut self) -> Option<&mut SoundIn> {
+        Some(&mut self.bus.awacs.plug)
     }
 
     fn ram(&self) -> &[u8] {
@@ -399,6 +412,10 @@ impl PdmBus {
     fn slots(&self) -> u8 {
         self.ariel.blanking as u8 * BLANKING | self.card.as_ref().map_or(0, |c| (c.slot_bit() != 0) as u8 * 0x20)
     }
+    /// Channels of AMIC that want something: packets, then sound in and out.
+    fn dma_requests(&self) -> u16 {
+        (self.awacs.irq() as u16) << 8 | self.packets.irq() as u16
+    }
     /// See what the chips want from the processor.
     fn look_at_lines(&mut self) {
         let via2 = self.scsi96.request(&self.io.scsi) as u8 * SCSI_DATA
@@ -411,7 +428,7 @@ impl PdmBus {
             | (self.via2_flags & self.via2_enabled != 0) as u8 * VIA2
             | self.io.scc.irq() as u8 * SCC
             | self.mace.irq() as u8 * ETHERNET
-            | self.awacs.irq() as u8 * DMA
+            | (self.dma_requests() != 0) as u8 * DMA
             | self.interrupt_switch as u8 * BUTTON;
         let was = std::mem::replace(&mut self.lines, lines);
         if lines != was && (self.control & CHANGES != 0 || lines & !was != 0) {
@@ -464,7 +481,10 @@ impl PdmBus {
                     self.due[EV_TRANSFER] = u64::MAX;
                     self.transfer(at);
                 }
-                EV_CABLE => self.mace.event(at),
+                EV_CABLE => {
+                    self.mace.event(at);
+                    self.move_packets(at);
+                }
                 EV_CARD => self.card.iter_mut().for_each(|c| c.event()),
                 EV_FLOPPY => {
                     let mut m = FloppyMemory { dma: &mut self.floppy_dma, memory: &mut self.memory, map: &self.map };
@@ -478,8 +498,14 @@ impl PdmBus {
                         None => 0,
                     });
                     self.io.push_sample(v);
+                    let (memory, map) = (&mut self.memory, &self.map);
+                    self.awacs.record(|a, v| {
+                        if let Some(i) = place(map, base + a) {
+                            memory[i..i + 2].copy_from_slice(&v.to_be_bytes());
+                        }
+                    });
                     // Most samples change nothing else.
-                    if self.awacs.irq() == (self.lines & DMA != 0) {
+                    if (self.dma_requests() != 0) == (self.lines & DMA != 0) {
                         self.due[EV_SOUND] = self.cpu_time((self.sounds + 1) * io::SAMPLE);
                         self.next = *self.due.iter().min().unwrap();
                         continue;
@@ -517,6 +543,11 @@ impl PdmBus {
         self.scsi96.window_done(&mut self.io.scsi, now);
     }
 
+    fn move_packets(&mut self, at: u64) {
+        let (memory, map, base) = (&mut self.memory, &self.map, self.dma_base);
+        self.packets.go(&mut self.mace, at, |a| place(map, base + a), memory);
+    }
+
     // ---- devices ----------------------------------------------------------------------
 
     fn via1(&mut self, reg: u8, write: Option<u8>) -> u8 {
@@ -548,11 +579,17 @@ impl PdmBus {
                 self.io.scc(a, now, write)
             }
             (8, _) => STATION[slow & 7],
-            (0xa, Some(v)) => {
-                self.mace.write(slow, v);
-                0
+            (0xa, _) => {
+                let v = match write {
+                    Some(v) => {
+                        self.mace.write(slow, v);
+                        0
+                    }
+                    None => self.mace.read(slow),
+                };
+                self.move_packets(self.now);
+                v
             }
-            (0xa, None) => self.mace.read(slow),
             (0x10, Some(v)) => {
                 self.scsi96.write(slow as u8, v, &mut self.io.scsi, now);
                 0
@@ -625,11 +662,17 @@ impl PdmBus {
                 self.control = self.control & !(v & LATCH) & !CHANGES | v & CHANGES;
                 0
             }
-            (0xa, None) => (self.awacs.irq() as u8) << 1,
+            (8, None) => self.dma_requests() as u8,
+            (0xa, None) => (self.dma_requests() >> 8) as u8,
             _ => 0,
         }
     }
     fn dma(&mut self, a: u32, write: Option<u8>) -> u8 {
+        if let Some(reg) = Packets::register(a & 0xffff) {
+            let v = self.packets.access(reg, write);
+            self.move_packets(self.now);
+            return v;
+        }
         let other = &mut self.others[a as usize & 0xff];
         let Some(v) = write else {
             return match a & 0xffff {
@@ -667,7 +710,7 @@ impl PdmBus {
                     self.floppy_dma.at = at;
                 }
             }
-            0x2028 | 0x2088 | 0x2098 | 0x20a8 | 0x20b8 => *other = v & !0x81,
+            0x2088 | 0x2098 | 0x20a8 | 0x20b8 => *other = v & !0x81,
             _ => *other = v,
         }
         0
@@ -760,7 +803,8 @@ impl PdmBus {
         self.io.no_sound_chip();
         self.scsi96.reset();
         self.ariel.reset();
-        self.awacs = Awacs::default();
+        self.awacs.reset();
+        self.packets = Packets::default();
         self.mace.reset();
         self.floppy = Swim3::new();
         (self.control, self.lines, self.via2_lines, self.via2_flags) = (0, 0, 0, 0);
@@ -875,5 +919,5 @@ impl PpcBus for PdmBus {
 }
 
 fridge_cpu::state!(Channel { control, base, at, count });
-fridge_cpu::state!(PdmBus { now, pace, next, due, memory, ram_size, bank, banks, map, hmc, hmc_at, moved, io, ariel, awacs, scsi96, mace, floppy, scc_ready, sounds, interrupt_switch, restart, control, lines, via2_lines, via2_flags, via2_enabled, slots_enabled, dma_base, scsi_dma, floppy_dma, others; part card });
+fridge_cpu::state!(PdmBus { now, pace, next, due, memory, ram_size, bank, banks, map, hmc, hmc_at, moved, io, ariel, awacs, scsi96, mace, floppy, scc_ready, sounds, interrupt_switch, restart, control, lines, via2_lines, via2_flags, via2_enabled, slots_enabled, dma_base, scsi_dma, floppy_dma, packets, others; part card });
 fridge_cpu::state!(MacPdm { cpu, bus });

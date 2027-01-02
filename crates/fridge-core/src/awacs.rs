@@ -1,11 +1,14 @@
 //! AWACS, the sound chip of the first Power Macs, and the part of AMIC that
-//! brings it samples: two buffers in memory that are played in turn.
+//! brings it samples: two buffers in memory that are played in turn, and two
+//! more that are filled from the sound input.
 
 use crate::io;
+use crate::sound_in::SoundIn;
 use fridge_cpu::state;
 
 /// Where the buffers are from the base of AMIC's memory.
 const BUFFERS: [u32; 2] = [0x1_0000, 0x1_2000];
+const INPUT_BUFFERS: [u32; 2] = [0xc000, 0xe000];
 /// Revision 2, made by Crystal.
 const STATUS: u32 = 0x2100;
 const RATES: [u32; 4] = [22_050, 29_400, 44_100, 44_100];
@@ -33,11 +36,23 @@ pub struct Awacs {
     at: u32,
     now: [i16; 2],
     left: u32,
+
+    /// What is plugged into the sound input.
+    pub plug: SoundIn,
+    input_buffer: usize,
+    input_at: u32,
+    input_left: u32,
 }
 
 impl Awacs {
-    pub fn irq(&self) -> bool {
-        self.dma >> 4 & self.dma & 0xe != 0
+    /// What is plugged in stays.
+    pub fn reset(&mut self) {
+        *self = Self { plug: std::mem::take(&mut self.plug), ..Self::default() };
+    }
+    /// Bit 0: a buffer of the input is full. Bit 1: one was played.
+    pub fn irq(&self) -> u8 {
+        let wants = |r: u8| (r >> 4 & r & 0xe != 0) as u8;
+        wants(self.input_dma) | wants(self.dma) << 1
     }
     pub fn read(&self, reg: u32) -> u8 {
         let phase = self.at << 8 >> 2;
@@ -72,7 +87,12 @@ impl Awacs {
                 }
                 self.control = v;
             }
-            0x11 => self.input = v,
+            0x11 => {
+                if v & !self.input & 0x80 != 0 {
+                    (self.input_buffer, self.input_at, self.input_left) = (0, 0, 0);
+                }
+                self.input = v;
+            }
             0x14 => self.input_dma = self.input_dma & 0xf0 & !v | v & 0xf,
             0x18 => self.dma = self.dma & 0xf1 & !(v & 0xf0) | v & 0xe,
             _ => {}
@@ -106,6 +126,28 @@ impl Awacs {
         let v: i64 = (0..2).map(|c| sum[c] / whole as i64 * self.gain(c) as i64 >> 17).sum();
         v as i16
     }
+    /// The sound input, for as long as `sample` plays.
+    pub fn record(&mut self, mut put: impl FnMut(u32, i16)) {
+        if self.input & 0x80 == 0 || self.size == 0 {
+            return;
+        }
+        let rate = RATES[(self.control >> 1 & 3) as usize];
+        self.input_left += rate;
+        while self.input_left >= PART {
+            self.input_left -= PART;
+            // A CD player would be the other source.
+            let heard = self.codec[0] & 0xc00 != 0;
+            let v = self.plug.next(rate);
+            let at = INPUT_BUFFERS[self.input_buffer] + self.input_at * 4;
+            (0..2).for_each(|c| put(at + 2 * c, if heard { v } else { 0 }));
+            self.input_at += 1;
+            if self.input_at >= self.size as u32 {
+                self.input_dma |= [0x40, 0x80][self.input_buffer];
+                self.input_at = 0;
+                self.input_buffer ^= 1;
+            }
+        }
+    }
     fn fetch(&mut self, word: &impl Fn(u32) -> i16) {
         self.left = PART;
         if self.at >= self.size as u32 {
@@ -125,4 +167,4 @@ impl Awacs {
     }
 }
 
-state!(Awacs { codec, command, size, control, input, input_dma, dma, playing, buffer, at, now, left });
+state!(Awacs { codec, command, size, control, input, input_dma, dma, playing, buffer, at, now, left, plug, input_buffer, input_at, input_left });

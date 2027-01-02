@@ -1,5 +1,6 @@
 //! Fridge68 hardware core. No UI and no host I/O beyond disk image files.
 
+pub mod amic_net;
 pub mod adb;
 pub mod ariel;
 pub mod asc;

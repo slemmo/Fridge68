@@ -1,5 +1,5 @@
-//! MACE, the Ethernet controller of the 840AV (AMD's Am79C940 inside Curio).
-//! The PSC moves whole packets between it and memory.
+//! MACE, the Ethernet controller of the 840AV and the first Power Macs (AMD's
+//! Am79C940 inside Curio). The PSC or AMIC moves whole packets between it and memory.
 //!
 //! Left out: the FIFO registers, which nobody reads directly, and everything
 //! about collisions, because the cable never has any.
@@ -160,7 +160,11 @@ impl Mace {
     pub fn has_packet(&self) -> bool {
         !self.waiting.is_empty()
     }
-    /// The PSC takes a packet: its four bytes of status, and the data.
+    /// Most bytes that the next one can have.
+    pub fn next_length(&self) -> Option<usize> {
+        self.waiting.front().map(Vec::len)
+    }
+    /// The PSC or AMIC takes a packet: its four bytes of status, and the data.
     pub fn take(&mut self) -> Option<([u8; 4], Vec<u8>)> {
         let mut p = self.waiting.pop_front()?;
         let whole = p.len() >= 64 && p[p.len() - 4..] == checksum(&p[..p.len() - 4]).to_le_bytes();
