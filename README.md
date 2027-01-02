@@ -64,7 +64,7 @@ system disks: none are included, and please don't ask for or post them here.
 - **Power Macintosh 6100/66**: PowerPC 601 at 66 MHz with its cache and memory
   management, 8 to 136 MB, built-in colour video, CD stereo sound, SCSI, 800K and 1.44 MB floppies,
   Ethernet and sound input. Apple's own 68k emulator in the ROM runs the old programs.
-  Mac OS 8.1 and 9.1 start from their CDs. Timing is an estimate. Serial ports
+  System 7.5.3 and Mac OS 8.1 and 9.1 run on it. Timing is an estimate. Serial ports
   have no DMA yet, and the 7100 and 8100, which have the same ROM, are not emulated.
 
 - **Graphics card**: our own, not a copy of a real one, for the IIci, IIsi,
