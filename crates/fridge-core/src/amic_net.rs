@@ -1,5 +1,5 @@
 //! The part of AMIC, in the first Power Macs, that moves Ethernet packets
-//! between the controller and memory: one buffer to send from, and a ring of
+//! between the controller and memory: two buffers to send from, and a ring of
 //! pages for what arrives.
 
 use crate::mace::Mace;
@@ -41,6 +41,8 @@ pub struct Packets {
     send: u8,
     receive: u8,
     counts: [[u8; 2]; 2],
+    /// The buffer that got a count last. Drivers use one, or both in turn.
+    set: usize,
     head: u8,
     tail: u8,
 }
@@ -48,7 +50,7 @@ pub struct Packets {
 impl Packets {
     pub fn register(a: u32) -> Option<Reg> {
         Some(match a {
-            0x1414 | 0x1415 | 0x1424 | 0x1425 => Reg::Count((a >> 4) as usize - 0x141, a as usize & 1),
+            0x2044 | 0x2045 | 0x2054 | 0x2055 => Reg::Count((a >> 4) as usize - 0x204, a as usize & 1),
             0x1c20 => Reg::Send,
             0x2028 => Reg::Receive,
             0x2030 => Reg::Head,
@@ -61,14 +63,17 @@ impl Packets {
             return match reg {
                 Reg::Count(set, i) => self.counts[set][i],
                 Reg::Send if self.send & RUN == 0 => self.send | FREE,
-                Reg::Send => self.send | FREE & !0x20,
+                Reg::Send => self.send | FREE & !(0x20 << self.set),
                 Reg::Receive => self.receive,
                 Reg::Head => self.head,
                 Reg::Tail => self.tail,
             };
         };
         match reg {
-            Reg::Count(set, i) => self.counts[set][i] = v,
+            Reg::Count(set, i) => {
+                self.counts[set][i] = v;
+                self.set = set;
+            }
             Reg::Send => self.send = self.send & FLAG & !v | v & (RUN | WANTED),
             Reg::Receive => {
                 self.receive = self.receive & (FLAG | OVERRUN) & !v | v & (RUN | WANTED);
@@ -90,9 +95,9 @@ impl Packets {
     /// AMIC's memory is in `memory`.
     pub fn go(&mut self, mace: &mut Mace, now: u64, place: impl Fn(u32) -> Option<usize>, memory: &mut [u8]) {
         if self.send & RUN != 0 && mace.can_send() {
-            let count = u16::from_be_bytes(self.counts[0]) as u32;
+            let count = u16::from_be_bytes(self.counts[self.set]) as u32;
             // Longer than any packet: the chip would stop by itself.
-            let packet = (0..count.min(1518)).map(|i| place(SEND_BUFFERS[0] + i).map_or(0xff, |i| memory[i]));
+            let packet = (0..count.min(1518)).map(|i| place(SEND_BUFFERS[self.set] + i).map_or(0xff, |i| memory[i]));
             mace.send(packet.collect(), now);
             self.send = self.send & !RUN | FLAG;
         }
@@ -118,4 +123,4 @@ impl Packets {
     }
 }
 
-state!(Packets { send, receive, counts, head, tail });
+state!(Packets { send, receive, counts, set, head, tail });
