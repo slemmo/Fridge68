@@ -8,6 +8,9 @@ use fridge_cpu::state;
 /// Lines that are copied at once.
 const STRIP: usize = 8;
 
+/// The mode without a monitor: nothing counts lines.
+const NO_TIMING: u8 = 0x1f;
+
 struct Timing {
     dot_hz: u64,
     width: usize,
@@ -106,12 +109,13 @@ impl Ariel {
         let colors = (0..n).map(|i| self.colors[(i + 1) * 256 / n - 1]);
         let width = if on { t.width } else { 0 };
         if depth == 16 {
-            self.screen.finish(width, t.height, 16, row, self.colors.iter().copied());
+            // 32 of them, for the 5 bits of each part.
+            self.screen.finish(width, t.height, 16, row, (0..256).map(|i| self.colors[i >> 3]));
         } else {
             self.screen.finish(width, t.height, if on { depth } else { 1 }, if on { row } else { 80 }, colors);
         }
-        // Switched off, it has no interrupts either.
-        self.blanking |= self.mode & 0x80 == 0;
+        // A dark screen still has it, and a driver waits for it.
+        self.blanking |= self.mode & NO_TIMING != NO_TIMING;
         self.due = self.line_end(t.total[1] as usize);
     }
     pub fn picture(&self) -> Picture<'_> {
@@ -148,7 +152,7 @@ impl Ariel {
         match (reg, write) {
             (0, Some(v)) => {
                 self.mode = v;
-                self.blanking &= v & 0x80 == 0;
+                self.blanking &= v & NO_TIMING != NO_TIMING;
             }
             (1, Some(v)) => self.depth = v & 7,
             (2, Some(v)) => self.sense = v & 15,
