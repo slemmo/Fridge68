@@ -9,6 +9,7 @@ pub mod dsp3210;
 pub mod float80;
 pub mod m68000;
 pub mod m68030;
+pub mod ppc;
 pub mod state;
 mod transcendental;
 
