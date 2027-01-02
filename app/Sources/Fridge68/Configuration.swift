@@ -115,7 +115,7 @@ struct Configuration: Codable, Equatable {
     }
     /// In words.
     var display: String {
-        mac.colour ? connected.name : "Built-in black and white, 512 × 342"
+        mac.colour ? connected.name(on: mac) : "Built-in black and white, 512 × 342"
     }
     /// Apple's CD-ROM drives use 3. Another one if a hard disk has it.
     var cdSCSIID: Int? {

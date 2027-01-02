@@ -73,7 +73,9 @@ enum MacModel: UInt32, Codable, CaseIterable, Identifiable {
     /// The built-in video of the IIci and IIsi has one size only, but they have
     /// a slot for our graphics card. The II has slots and no video of its own.
     var monitors: [MacMonitor] {
-        needsSystem7 ? MacMonitor.allCases : self == .ii ? [.card] : colour ? [.rgb13, .card] : []
+        // The 6100's built-in video stays dark with the two largest.
+        self == .powerMac6100 ? MacMonitor.allCases.filter { $0 != .rgb19 && $0 != .rgb21 }
+            : needsSystem7 ? MacMonitor.allCases : self == .ii ? [.card] : colour ? [.rgb13, .card] : []
     }
     /// Takes 1.44 MB floppies.
     var superDrive: Bool { self != .plus && self != .se && self != .ii }
@@ -119,9 +121,10 @@ enum MacMonitor: UInt32, Codable, CaseIterable, Identifiable {
     case card = 7
 
     var id: UInt32 { rawValue }
-    var name: String {
+    /// With the largest size that this Mac's video has.
+    func name(on mac: MacModel) -> String {
         switch self {
-        case .multipleScan: "Multiple Scan 20, up to 1152 × 870"
+        case .multipleScan: "Multiple Scan 20, up to " + (mac == .powerMac6100 ? "832 × 624" : "1152 × 870")
         case .rgb12: "12-inch colour, 512 × 384"
         case .rgb13: "13-inch colour, 640 × 480"
         case .rgb16: "16-inch colour, 832 × 624"

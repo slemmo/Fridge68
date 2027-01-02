@@ -106,11 +106,14 @@ impl Ariel {
         }
         // The colours of few bits are spread over the table.
         let n = 1usize << depth.min(8);
-        let colors = (0..n).map(|i| self.colors[(i + 1) * 256 / n - 1]);
+        // A monitor with grays only is connected to the blue signal.
+        let grays = self.monitor == Monitor::Portrait;
+        let color = |i: usize| if grays { [self.colors[i][2]; 3] } else { self.colors[i] };
+        let colors = (0..n).map(|i| color((i + 1) * 256 / n - 1));
         let width = if on { t.width } else { 0 };
         if depth == 16 {
             // 32 of them, for the 5 bits of each part.
-            self.screen.finish(width, t.height, 16, row, (0..256).map(|i| self.colors[i >> 3]));
+            self.screen.finish(width, t.height, 16, row, (0..256).map(|i| color(i >> 3)));
         } else {
             self.screen.finish(width, t.height, if on { depth } else { 1 }, if on { row } else { 80 }, colors);
         }

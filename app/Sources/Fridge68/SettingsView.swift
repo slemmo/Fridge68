@@ -570,7 +570,7 @@ private struct DisplayPage: View {
             .pickerStyle(.radioGroup)
             if c.mac.colour {
                 Picker("Monitor", selection: Binding(get: { c.connected }, set: { c.monitor = $0 })) {
-                    ForEach(c.mac.monitors) { Text($0.name).tag($0) }
+                    ForEach(c.mac.monitors) { Text($0.name(on: c.mac)).tag($0) }
                 }
                 if c.connected == .card {
                     Note("This card never existed. It has 15 sizes from 640 × 480 to 2560 × 1440, up to millions of colours, and memory as fast as the Mac's own." + (c.mac == .ii ? " The Macintosh II has no video without a card." : " It takes the place of the built-in video."))
