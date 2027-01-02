@@ -15,6 +15,7 @@ enum MacModel: UInt32, Codable, CaseIterable, Identifiable {
     case quadra700 = 9
     case quadra800 = 4
     case quadra840av = 11
+    case powerMac6100 = 13
 
     var id: UInt32 { rawValue }
     var name: String {
@@ -31,6 +32,7 @@ enum MacModel: UInt32, Codable, CaseIterable, Identifiable {
         case .quadra700: "Quadra 700"
         case .quadra800: "Quadra 800"
         case .quadra840av: "Quadra 840AV"
+        case .powerMac6100: "Power Macintosh 6100/66"
         }
     }
     var processor: String {
@@ -44,6 +46,7 @@ enum MacModel: UInt32, Codable, CaseIterable, Identifiable {
         case .quadra700: "68040 at 25 MHz"
         case .quadra800: "68040 at 33 MHz"
         case .quadra840av: "68040 at 40 MHz"
+        case .powerMac6100: "PowerPC 601 at 66 MHz"
         }
     }
     /// The IIsi's 68882 came on an adapter, and the Quadra 605 takes a full 68040.
@@ -53,26 +56,28 @@ enum MacModel: UInt32, Codable, CaseIterable, Identifiable {
         if self == .iisi { return "68030 at 20 MHz, " + (fpu ? "with 68882" : "without 68882") }
         return fpu ? "68040 at 25 MHz" : "68LC040 at 25 MHz, without floating point"
     }
-    var colour: Bool { self == .ii || self == .iisi || self == .iici || quadra }
-    var quadra: Bool {
+    var colour: Bool { self == .ii || self == .iisi || self == .iici || needsSystem7 }
+    /// The Quadras and Power Macs: too new for System 6, and with a picture that
+    /// changes its size.
+    var needsSystem7: Bool {
         switch self {
-        case .quadra605, .quadra700, .quadra800, .quadra840av: true
+        case .quadra605, .quadra700, .quadra800, .quadra840av, .powerMac6100: true
         default: false
         }
     }
     /// Has an Ethernet port that we emulate.
-    var ethernet: Bool { quadra && self != .quadra605 }
+    var ethernet: Bool { needsSystem7 && self != .quadra605 }
     /// Takes in video from outside.
     var videoInput: Bool { self == .quadra840av }
-    var soundInput: Bool { self == .quadra840av }
+    var soundInput: Bool { self == .quadra840av || self == .powerMac6100 }
     /// The built-in video of the IIci and IIsi has one size only, but they have
     /// a slot for our graphics card. The II has slots and no video of its own.
     var monitors: [MacMonitor] {
-        quadra ? MacMonitor.allCases : self == .ii ? [.card] : colour ? [.rgb13, .card] : []
+        needsSystem7 ? MacMonitor.allCases : self == .ii ? [.card] : colour ? [.rgb13, .card] : []
     }
     /// Takes 1.44 MB floppies.
     var superDrive: Bool { self != .plus && self != .se && self != .ii }
-    var maxFloppyDrives: Int { quadra ? 1 : 2 }
+    var maxFloppyDrives: Int { needsSystem7 ? 1 : 2 }
     var romKB: Int {
         switch self {
         case .plus: 128
@@ -80,6 +85,7 @@ enum MacModel: UInt32, Codable, CaseIterable, Identifiable {
         case .classic, .iisi, .iici: 512
         case .quadra605, .quadra700, .quadra800: 1024
         case .quadra840av: 2048
+        case .powerMac6100: 4096
         }
     }
     var ramSizes: [Int] {
@@ -87,7 +93,7 @@ enum MacModel: UInt32, Codable, CaseIterable, Identifiable {
         let sizes = fridge_ram_sizes(rawValue, &count)
         return UnsafeBufferPointer(start: sizes, count: count).map { Int($0) }
     }
-    /// The most that System 6 can use. The Quadras need System 7.
+    /// The most that System 6 can use. The newer ones need System 7.
     var usualRAM: Int {
         switch self {
         case .plus, .se, .seFDHD, .classic: 4096
@@ -95,6 +101,7 @@ enum MacModel: UInt32, Codable, CaseIterable, Identifiable {
         case .ii, .se30, .iici: 8192
         case .quadra605, .quadra700: 20480
         case .quadra800, .quadra840av: 32768
+        case .powerMac6100: 40960
         }
     }
 }

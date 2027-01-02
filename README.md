@@ -4,7 +4,9 @@ A 68k Macintosh emulator written from scratch, aimed at Apple silicon Macs.
 The goal is every generation from the 68000 to the 68040, at the exact original
 speed or as fast as the host allows. This is early work: so far it emulates the
 Mac Plus, SE, SE FDHD, Classic, II, SE/30, IIsi and IIci, and the
-Quadra 605, 700, 800 and 840AV with Mac OS 8.1.
+Quadra 605, 700, 800 and 840AV with Mac OS 8.1. The first Power Macintosh, the
+6100/66, is there too, because that time shared its system and programs with the
+last 68k Macs.
 
 Builds for Apple silicon Macs are under
 [Releases](https://github.com/slemmo/Fridge68/releases). You need your own ROM and
@@ -59,8 +61,14 @@ system disks: none are included, and please don't ask for or post them here.
   With the multiple scan monitor (`--monitor`, or Display in the app), Mac OS changes the resolution up to
   1152 x 870.
 
-- **Graphics card**: our own, not a copy of a real one, for the IIci, IIsi and
-  Quadras (`--card`, or Display in the app). It takes the place of the built-in
+- **Power Macintosh 6100/66**: PowerPC 601 at 66 MHz with its cache and memory
+  management, 8 to 136 MB, built-in colour video, CD stereo sound, SCSI, 800K and 1.44 MB floppies,
+  Ethernet and sound input. Apple's own 68k emulator in the ROM runs the old programs.
+  Mac OS 8.1 and 9.1 start from their CDs. Timing is an estimate. Serial ports
+  have no DMA yet, and the 7100 and 8100, which have the same ROM, are not emulated.
+
+- **Graphics card**: our own, not a copy of a real one, for the IIci, IIsi,
+  Quadras and 6100 (`--card`, or Display in the app). It takes the place of the built-in
   video and has 15 sizes from 640 x 480 to 2560 x 1440, up to millions of
   colours. Mac OS 8.1 changes the size while it runs; System 6 at the next start
   (Monitors, Options). Its ROM and driver are in `tools/videocard`.
@@ -71,7 +79,7 @@ system disks: none are included, and please don't ask for or post them here.
 ## You need
 
 Rust, and the ROM of a Mac Plus (128 KB), SE, SE FDHD, II or SE/30 (256 KB), Classic, IIsi or IIci
-(512 KB), Quadra 605, 700 or 800 (1 MB), or Quadra 840AV (2 MB). ROMs and Apple software are not included and must not be committed.
+(512 KB), Quadra 605, 700 or 800 (1 MB), Quadra 840AV (2 MB), or Power Macintosh 6100 (4 MB). ROMs and Apple software are not included and must not be committed.
 
     cargo build --release
     target/release/fridge68 --rom plus.rom --floppy system.dsk --seconds 60 --do 59:shot=desktop
@@ -125,7 +133,7 @@ be installed in the Mac. It is an HFS disk made up from the folder:
 
 | Path | What |
 | --- | --- |
-| `crates/fridge-cpu` | The 68000. It reports each bus cycle to a `Bus`, which owns time. |
+| `crates/fridge-cpu` | The 68k processors and the PowerPC. The 68000 reports each bus cycle to a `Bus`, which owns time. |
 | `crates/fridge-core` | The machine and its chips, with no UI dependencies. |
 | `crates/fridge-cli` | Headless runner: screenshots, sound, scripted input, tracing. |
 | `crates/fridge-ffi` | Runs the machine on its own thread at the right speed, behind a C interface. |
@@ -152,10 +160,11 @@ Forks are welcome. If you share a changed version, please give it
 
 The code is our own, written from Apple's and Motorola's documents and by watching
 what ROMs do. The hardware notes of [granny-smith](https://github.com/pappadf/granny-smith)
-and [Snow](https://github.com/twvd/snow) helped with facts. The processors are tested
+and [Snow](https://github.com/twvd/snow) helped with facts, and for the Power Macs those in the
+source of [DingusPPC](https://github.com/dingusdev/dingusppc). The processors are tested
 against [SingleStepTests](https://github.com/SingleStepTests/m68000) and
 [m68k-test](https://github.com/pappadf/m68k-test), which are downloaded for the tests and
 are not part of this repository.
 
-Macintosh, Mac OS and Quadra are trademarks of Apple Inc., which has nothing to do with
+Macintosh, Power Macintosh, Mac OS and Quadra are trademarks of Apple Inc., which has nothing to do with
 this project.

@@ -100,7 +100,7 @@ struct Configuration: Codable, Equatable {
     }
 
     /// Unless the user has chosen, only the Quadras have one.
-    var hasCD: Bool { cdDrive ?? mac.quadra }
+    var hasCD: Bool { cdDrive ?? mac.needsSystem7 }
     /// Unless the user has chosen, a Mac with an Ethernet port is connected.
     var hasNetwork: Bool { mac.ethernet && network ?? true }
     var usesMicrophone: Bool { mac.soundInput && microphone ?? false }

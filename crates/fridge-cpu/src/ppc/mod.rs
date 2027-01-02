@@ -110,6 +110,7 @@ struct Entry {
     /// Its place in memory, and below it the flags.
     at: u32,
 }
+crate::state!(Entry { tag, at });
 /// Not in the processor's cache.
 const INHIBITED: u32 = 1;
 const ROM: u32 = 2;
@@ -439,7 +440,7 @@ impl Ppc {
     }
 }
 
-// Everything that only makes things quicker starts afresh.
+// With the cache and the pages, because they decide how long things take.
 impl state::State for Ppc {
     fn save(&self, out: &mut Vec<u8>) {
         let last = self.last.map(|(op, single, v)| (op as u8, single, v));
@@ -449,6 +450,10 @@ impl state::State for Ppc {
         (self.gpr, self.fpr, self.sr, self.sprs).save(out);
         (self.time, self.dec, self.dec_pending, self.alarm).save(out);
         (last, self.instructions).save(out);
+        (self.cache.lines, self.clock, self.passed).save(out);
+        (self.loaded, self.cr_ready, self.link_ready).save(out);
+        (self.float_free, self.float_ready).save(out);
+        (self.tlb, self.generation, self.line, self.code).save(out);
     }
     fn load(&mut self, from: &mut state::Reader) -> state::Loaded {
         let mut a = (0u32, 0u32, 0u32, 0u32);
@@ -469,11 +474,21 @@ impl state::State for Ppc {
         let mut last = (0u8, false, [0u64; 3]);
         last.load(from)?;
         self.instructions.load(from)?;
+        self.cache.lines.load(from)?;
+        self.clock.load(from)?;
+        self.passed.load(from)?;
+        self.loaded.load(from)?;
+        self.cr_ready.load(from)?;
+        self.link_ready.load(from)?;
+        self.float_free.load(from)?;
+        self.float_ready.load(from)?;
         self.last = (last.0 != 0xff).then(|| (exec::OPS[last.0 as usize % 9], last.1, last.2));
+        self.tlb.load(from)?;
+        self.generation.load(from)?;
         self.set_msr(msr);
-        self.forget_pages();
         self.status_changed();
-        Ok(())
+        self.line.load(from)?;
+        self.code.load(from)
     }
 }
 
